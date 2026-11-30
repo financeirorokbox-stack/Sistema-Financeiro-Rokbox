@@ -571,7 +571,7 @@ async function _sbToken() {
 const EMPRESA_ID = 'rokbox_financeiro';
 
 // Versão visível no topo (ajuda a confirmar se o navegador pegou a última publicação)
-const APP_VERSION = 'v824/10-877';
+const APP_VERSION = 'v825/10-878';
 
 // ── AVISO DE VERSÃO NOVA + trava de salvar em ABA VELHA ───────────────────────────────────────
 // Se o site publicado estiver com versão MAIS NOVA que esta aba, mostra uma faixa "clique p/ atualizar"
@@ -20038,6 +20038,35 @@ async function _impBlingConta(ricoKey, detKey, empresa, flag) {
     pedidos.push(novo);
     pedById.set(num, pedidos[pedidos.length - 1]); add++;
   });
+  // CONSERVADOR (saiu da janela): pedido de MÊS ABERTO desta conta que NÃO veio na foto do Bling
+  // (ex.: "Em aberto" recarimbado para o 1º do mês seguinte, saindo da janela mês-anterior+atual que o
+  // Edge varre). A sync NÃO re-data sozinha (não sabe a data nova) — só avisa em Pendências "conferir data".
+  try {
+    const acctN = (flag === '_autoBling2') ? 2 : 1;
+    const fotoNums = new Set(rico.registros.map(r => String(r.numero || r.pedido || '')).filter(Boolean));
+    let janIni = null; // início da janela varrida = menor data-calendário presente na foto (01 do mês anterior)
+    rico.registros.forEach(r => { const d = _diaCalBling(r.data); if (d && (!janIni || d < janIni)) janIni = d; });
+    let janFim = null; // fim da janela = último dia do mês atual (rico.mes "YYYY-MM"); pedido depois disso é dezembro/futuro, fora do fetch
+    const mm = String(rico.mes || '').match(/^(\d{4})-(\d{2})/);
+    if (mm) janFim = new Date(Date.UTC(+mm[1], +mm[2], 0)).toISOString().slice(0, 10);
+    if (janIni && janFim) {
+      pedidos.forEach(ex => {
+        const num = String(ex.id || '');
+        if (!num || fotoNums.has(num)) return;                 // está na foto → ok
+        if (!(ex._blingAcct === acctN || ex[flag])) return;    // só pedidos desta conta Bling
+        const dcal = _diaCalBling(ex.data);
+        if (!dcal || dcal < janIni || dcal > janFim) return;   // fora da janela varrida → fetch nem olhou, normal
+        if (_mesVendasFechado(ex.data) || _mesFechadoBling(ex.data)) return; // mês fechado/congelado: protegido
+        if (/cancelad/i.test(ex.situacao || '')) return;       // já cancelado: não é novidade
+        _blingPend({
+          chave: 'saiu-janela|' + empresa + '|' + num, pedido: num, conta: empresa,
+          tipo: 'Pedido saiu da janela do Bling — conferir data (pode ter mudado de mês no Bling)',
+          detalhe: 'No Gestão está ' + dcal + ' · ' + (ex.situacao || '') + ' · R$ ' + (+ex.valor || 0).toFixed(2) + '. Não veio na última sincronização do Bling.'
+        });
+        _blingLog({ pedido: num, conta: empresa, campo: 'data', de: dcal, para: '(ausente da foto)', resultado: 'bloqueado', motivo: 'saiu da janela do Bling — conferir data' });
+      });
+    }
+  } catch (e) { console.warn('[Bling ' + empresa + '] varredura saiu-da-janela falhou:', e && e.message); }
   if (add || upd) { await saveData('pedidos', pedidos); console.log('[Bling ' + empresa + '] auto-import: +' + add + ' nova(s), ' + upd + ' atualizada(s)'); }
   return add + upd;
 }
