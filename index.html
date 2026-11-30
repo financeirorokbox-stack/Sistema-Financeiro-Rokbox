@@ -571,7 +571,7 @@ async function _sbToken() {
 const EMPRESA_ID = 'rokbox_financeiro';
 
 // Versão visível no topo (ajuda a confirmar se o navegador pegou a última publicação)
-const APP_VERSION = 'v823/10-876';
+const APP_VERSION = 'v824/10-877';
 
 // ── AVISO DE VERSÃO NOVA + trava de salvar em ABA VELHA ───────────────────────────────────────
 // Se o site publicado estiver com versão MAIS NOVA que esta aba, mostra uma faixa "clique p/ atualizar"
@@ -948,7 +948,7 @@ async function saveData(key, data, opts) {
         let faltam = 0; const ex = [];
         for (const [k, n] of dbCount) { const nn = novoCount.get(k) || 0; if (nn < n) { faltam += (n - nn); if (ex.length < 6) { const p = k.split('¦'); ex.push((p[0] || p[1] || 'conta') + ' ' + p[3] + (p[4] ? ' venc ' + p[4].split('-').reverse().join('/') : '')); } } }
         if (faltam) { // uma conta de mês fechado sumiria ou mudaria de conteúdo → bloqueia
-          _avisoConc(`🔒 Gravação BLOQUEADA: ${faltam} conta(s) de MÊS FECHADO seriam apagadas/alteradas por uma rotina. Mês fechado só muda por "Ajuste de mês fechado". Ex.: ${ex.join('; ')}. Dê F5 e confira.`);
+          _avisoConc(`🔒 Gravação BLOQUEADA: ${faltam} conta(s) de MÊS FECHADO seriam apagadas/alteradas. ATENÇÃO: NADA desta ação foi salvo — inclusive alterações NOVAS que você acabou de fazer (ex.: uma conta de pedido de compra recém-recebido). Mês fechado só muda por "Ajuste de mês fechado". Corrija a data que caiu em mês fechado (ou dê F5 e confira) e salve de novo. Ex.: ${ex.join('; ')}.`);
           try { _atualizarAvisoSync(); } catch (e) {}
           console.warn('[trava mês fechado] bloqueado em', key, { faltam, ex });
           return false;
@@ -17024,8 +17024,13 @@ function salvarConferirPedido(pedidoId) {
     if (Math.abs(somaEdit - alvoNaoPago) > 0.01 && !confirm(`A soma das parcelas (${fmtVal(somaEdit)}) está diferente do total a pagar (${fmtVal(alvoNaoPago)}).\n\nSalvar assim mesmo?`)) return;
     contasPagar = contasPagar.filter(c => c._compraPedidoId !== pedidoId); // tira as deste pedido
     pagasParc.forEach(p => contasPagar.push(p));                          // recoloca as pagas, sem tocar
-    editaveis.forEach(p => contasPagar.push({
-      numero: '', fornecedor: template.fornecedor || forn, descricao: template.descricao || ('Pedido ' + forn),
+    // Renumera as parcelas (parc. 1/N, 2/N…) em vez de copiar a descrição da 1ª (senão todas saíam "1/2").
+    const _numPed = (itens[0] && itens[0]._pedidoNum) || '';
+    const _colecoes = [...new Set(itens.map(c => c.colecao).filter(Boolean))].join(', ');
+    const _nPag = pagasParc.length, _nTot = _nPag + editaveis.length;
+    editaveis.forEach((p, k) => contasPagar.push({
+      numero: '', fornecedor: template.fornecedor || forn,
+      descricao: _numPed ? descricaoPedidoCompra(_numPed, _colecoes, _nPag + k, _nTot) : (template.descricao || ('Pedido ' + forn)),
       categoria: template.categoria || '', observacao: template.observacao || '', empresa: template.empresa || '',
       rateio: [], vencimento: p.venc ? new Date(p.venc + 'T12:00:00') : (template.vencimento || null),
       dataPag: null, valor: p.valor, situacao: 'Em Aberto', pago: false, _compraPedidoId: pedidoId
