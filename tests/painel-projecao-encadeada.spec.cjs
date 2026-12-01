@@ -1,20 +1,25 @@
 const { test, expect } = require('@playwright/test');
 
-// PROJEÇÃO ENCADEADA (25/11): o saldo inicial de cada mês futuro = EXATAMENTE o saldo final projetado do mês
-// anterior (nov→dez→jan), com as mesmas regras do vigente (a receber = boletos emitidos a-vencer no mês;
-// a pagar = em aberto no mês). Meses fechados/vigente não mudam. Teste: fim nov = início dez; fim dez = início jan.
-// Hoje = 2026-11-25 (ambiente). Boletos a-vencer: nov 1000, dez 2000, jan 3000; contas: nov 500, dez 800, jan 1200.
+// PROJEÇÃO ENCADEADA: o saldo inicial de cada mês futuro = EXATAMENTE o saldo final projetado do mês anterior
+// (M1→M2→M3), com as mesmas regras (a receber = boletos a-vencer no mês; a pagar = em aberto no mês).
+// ROBUSTO À DATA (não depende de "hoje"): o MÊS VIGENTE fica VAZIO (fim = saldo = 10.000), e os boletos/contas
+// vão para os 3 meses FUTUROS (M1/M2/M3 relativos a hoje). Assim a virada de mês não quebra o teste.
+// Boletos: M1 1000, M2 2000, M3 3000; contas: M1 500, M2 800, M3 1200.
+const _hoje = new Date();
+const _addMes = (k) => { const idx = _hoje.getFullYear() * 12 + _hoje.getMonth() + k; return String(Math.floor(idx / 12)) + '-' + String((idx % 12) + 1).padStart(2, '0'); };
+const M1 = _addMes(1), M2 = _addMes(2), M3 = _addMes(3);
+const _hojeYMD = `${_hoje.getFullYear()}-${String(_hoje.getMonth() + 1).padStart(2, '0')}-${String(_hoje.getDate()).padStart(2, '0')}`;
 const SNAP = {
-  saldoDiaCP: { '2026-11-25': { 'Itaú - RK': 10000 } },
+  saldoDiaCP: { [_hojeYMD]: { 'Itaú - RK': 10000 } },
   flatCR: [
-    { numero: 'B-NOV', cliente: 'A', vencimento: '2026-11-28', data_liquidacao: null, atraso_real: 1000, valor_bruto: 1000, canal_pagamento: 'Boleto Itaú', empresa: 'Rokbox', a_emitir: false },
-    { numero: 'B-DEZ', cliente: 'B', vencimento: '2026-12-10', data_liquidacao: null, atraso_real: 2000, valor_bruto: 2000, canal_pagamento: 'Boleto Itaú', empresa: 'Rokbox', a_emitir: false },
-    { numero: 'B-JAN', cliente: 'C', vencimento: '2027-01-15', data_liquidacao: null, atraso_real: 3000, valor_bruto: 3000, canal_pagamento: 'Boleto Itaú', empresa: 'Rokbox', a_emitir: false }
+    { numero: 'B-1', cliente: 'A', vencimento: M1 + '-10', data_liquidacao: null, atraso_real: 1000, valor_bruto: 1000, canal_pagamento: 'Boleto Itaú', empresa: 'Rokbox', a_emitir: false },
+    { numero: 'B-2', cliente: 'B', vencimento: M2 + '-10', data_liquidacao: null, atraso_real: 2000, valor_bruto: 2000, canal_pagamento: 'Boleto Itaú', empresa: 'Rokbox', a_emitir: false },
+    { numero: 'B-3', cliente: 'C', vencimento: M3 + '-10', data_liquidacao: null, atraso_real: 3000, valor_bruto: 3000, canal_pagamento: 'Boleto Itaú', empresa: 'Rokbox', a_emitir: false }
   ],
   flatCP: [
-    { fornecedor: 'F1', vencimento: '2026-11-27', data_liquidacao: null, pago: false, cancelado: false, valor: 500, empresa: 'Rokbox' },
-    { fornecedor: 'F2', vencimento: '2026-12-12', data_liquidacao: null, pago: false, cancelado: false, valor: 800, empresa: 'Rokbox' },
-    { fornecedor: 'F3', vencimento: '2027-01-20', data_liquidacao: null, pago: false, cancelado: false, valor: 1200, empresa: 'Rokbox' }
+    { fornecedor: 'F1', vencimento: M1 + '-12', data_liquidacao: null, pago: false, cancelado: false, valor: 500, empresa: 'Rokbox' },
+    { fornecedor: 'F2', vencimento: M2 + '-12', data_liquidacao: null, pago: false, cancelado: false, valor: 800, empresa: 'Rokbox' },
+    { fornecedor: 'F3', vencimento: M3 + '-12', data_liquidacao: null, pago: false, cancelado: false, valor: 1200, empresa: 'Rokbox' }
   ],
   crFechado: {}, cpFechado: {}, balanceteFechado: {}
 };
@@ -46,15 +51,16 @@ async function doMes(page, m) {
   }, m);
 }
 
-test('Projeção encadeada: fim de nov = início de dez; fim de dez = início de jan', async ({ page }) => {
+test('Projeção encadeada: início de cada mês futuro = fim do anterior (robusto à data)', async ({ page }) => {
   await boot(page);
-  const nov = await doMes(page, '2026-11');
-  const dez = await doMes(page, '2026-12');
-  const jan = await doMes(page, '2027-01');
-  // valores esperados: fim nov = 10000+1000-500 = 10.500,00 ; fim dez = 10500+2000-800 = 11.700,00 ; fim jan = 11700+3000-1200 = 13.500,00
-  expect(nov.fim, 'fim de novembro projetado').toContain('10.500,00');
-  expect(dez.inicio, 'início de dezembro = fim de novembro').toBe(nov.fim);
-  expect(dez.fim, 'fim de dezembro').toContain('11.700,00');
-  expect(jan.inicio, 'início de janeiro = fim de dezembro').toBe(dez.fim);
-  expect(jan.fim, 'fim de janeiro').toContain('13.500,00');
+  const m1 = await doMes(page, M1);
+  const m2 = await doMes(page, M2);
+  const m3 = await doMes(page, M3);
+  // mês vigente VAZIO → fim = saldo (10.000); encadeia p/ os 3 futuros (10.500 → 11.700 → 13.500)
+  expect(m1.inicio, 'início de M1 = fim do mês vigente (10.000)').toContain('10.000,00');
+  expect(m1.fim, 'fim de M1 = 10000+1000-500').toContain('10.500,00');
+  expect(m2.inicio, 'início de M2 = fim de M1').toBe(m1.fim);
+  expect(m2.fim, 'fim de M2 = 10500+2000-800').toContain('11.700,00');
+  expect(m3.inicio, 'início de M3 = fim de M2').toBe(m2.fim);
+  expect(m3.fim, 'fim de M3 = 11700+3000-1200').toContain('13.500,00');
 });

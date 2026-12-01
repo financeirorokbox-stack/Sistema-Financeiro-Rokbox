@@ -571,7 +571,7 @@ async function _sbToken() {
 const EMPRESA_ID = 'rokbox_financeiro';
 
 // Versão visível no topo (ajuda a confirmar se o navegador pegou a última publicação)
-const APP_VERSION = 'v825/10-878';
+const APP_VERSION = 'v826/10-879';
 
 // ── AVISO DE VERSÃO NOVA + trava de salvar em ABA VELHA ───────────────────────────────────────
 // Se o site publicado estiver com versão MAIS NOVA que esta aba, mostra uma faixa "clique p/ atualizar"
@@ -8803,9 +8803,13 @@ function _empresaPedidoEstorno(c) {
   const exato = cands.find(p => Math.abs((+p.valor || 0) - v) < 0.03);
   return (exato || cands[0]).empresa || '';
 }
-// REGRA (pedido Elaine 17/11): estorno lançado a partir de Recebimentos fica PAGO quando o REEMBOLSO do gateway está
-// CONCLUÍDO — dataPag = data do reembolso, empresa = a do pedido original (quando dá p/ achar). Retenção/disputa
-// PENDENTE fica EM ABERTO até concluir. NUNCA mexe em mês fechado. Idempotente. Roda no fim de cada import. Devolve a lista.
+// REGRA (Elaine 17/11 + 01/12): estorno lançado a partir de Recebimentos fica PAGO quando o dinheiro SAIU do banco:
+//  (a) o recebimento NEGATIVO ligado ao estorno está num REPASSE conciliado no banco (dataPag = data do repasse) —
+//      vale p/ chargeback E retenção de disputa "pendente" (o dinheiro já saiu no repasse; se ganharmos a disputa, a
+//      devolução entra como recebimento NOVO); OU
+//  (b) o reembolso do gateway está CONCLUÍDO (dataPag = data do reembolso).
+// empresa = a do pedido original (quando dá p/ achar). NUNCA mexe em mês fechado (pela data de liquidação). Idempotente.
+// Roda no fim de cada import de Recebimentos e ao conciliar um repasse. Devolve a lista do que virou Pago.
 function _reconciliarEstornosConcluidos() {
   const _norm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').trim();
   const _concl = s => /conclu/.test(_norm(s)); // "concluído" (ignora acento/caixa); "pendente"/"disputa" NÃO casa
@@ -8815,11 +8819,15 @@ function _reconciliarEstornosConcluidos() {
     // reembolso de origem: link direto (_estornoChave) ou por nome+valor
     let r = recebimentosConsolidado.find(x => x._estornoChave && x._estornoChave === chaveContaPagar(c));
     if (!r) r = recebimentosConsolidado.find(x => x._reembolso && (+x.bruto || 0) < 0 && _norm(x.nome) === _norm(c.fornecedor) && Math.abs(Math.abs(x.liq != null ? x.liq : (x.bruto || 0)) - (+c.valor || 0)) < 0.03);
-    if (!r || !_concl(r.status)) return;                               // só reembolso CONCLUÍDO
-    if (typeof _mesCongeladoCR === 'function' && _mesCongeladoCR(r.data)) return; // mês fechado não muda
-    c.pago = true; c.dataPag = r.data; c.situacao = 'Pago';
+    if (!r) return;
+    // (a) repasse conciliado no banco que abateu o recebimento negativo → data do banco; senão (b) reembolso CONCLUÍDO → data do gateway.
+    const bd = (typeof dataRepasseBanco === 'function') ? dataRepasseBanco(r) : null;
+    const dataPag = bd || (_concl(r.status) ? r.data : null);
+    if (!dataPag) return;                                              // nem repasse conciliado nem reembolso concluído: segue em aberto
+    if (typeof _mesCongeladoCR === 'function' && _mesCongeladoCR(dataPag)) return; // nunca mês fechado (pela data de liquidação)
+    c.pago = true; c.dataPag = dataPag; c.situacao = 'Pago';
     if (!String(c.empresa || '').trim()) { const emp = _empresaPedidoEstorno(c); if (emp) { c.empresa = emp; if (r._estornoChave) r._estornoChave = chaveContaPagar(c); } }
-    mudou.push({ fornecedor: c.fornecedor, valor: +c.valor || 0, dataPag: c.dataPag, empresa: c.empresa || '' });
+    mudou.push({ fornecedor: c.fornecedor, valor: +c.valor || 0, dataPag: c.dataPag, empresa: c.empresa || '', via: bd ? 'repasse conciliado no banco' : 'reembolso concluído' });
   });
   if (mudou.length) { _bumpDataVersion(); saveData('contasPagar', contasPagar); saveData('recebimentosConsolidado', recebimentosConsolidado); }
   return mudou;
@@ -15575,6 +15583,7 @@ function cbConciliarRepasse(extId) {
   if (!confirm(msg)) return;
   repasseLinks[extId] = { gateway: gw, total: soma, data: t.data, itens: itens.map(recKeyGlobal) };
   saveData('repasseLinks', repasseLinks);
+  try { if ((_reconciliarEstornosConcluidos() || []).length) { try { renderRecebimentos(); } catch (e) {} } } catch (e) {} // repasse conciliado agora ⇒ estorno de disputa/chargeback vira Pago
   renderBanco();
 }
 function cbDesfazerRepasse(extId) {
@@ -15625,6 +15634,7 @@ function cbVincularRepasse(extId, alvo) {
       !confirm(`Os recebimentos flegados somam ${fmtVal(soma)} — depósito de ${fmtVal(alvo)} (diferença ${fmtVal(dif)}).\n\nConciliar mesmo assim?`)) return;
   repasseLinks[extId] = { gateway: gw, total: soma, data: t.data, itens };
   saveData('repasseLinks', repasseLinks);
+  try { if ((_reconciliarEstornosConcluidos() || []).length) { try { renderRecebimentos(); } catch (e) {} } } catch (e) {} // repasse conciliado agora ⇒ estorno de disputa/chargeback vira Pago
   renderBanco();
 }
 // Concilia automaticamente os repasses (PayPal/Braavo/Boleto) que batem EXATO — útil ao entrar dados novos.
@@ -15646,6 +15656,7 @@ function _autoRepassesCore(matchBanco) {
       }
     });
   saveData('repasseLinks', repasseLinks);
+  if (n) { try { _reconciliarEstornosConcluidos(); } catch (e) {} } // repasses novos conciliados ⇒ estornos de disputa/chargeback viram Pago
   return n;
 }
 function cbAutoRepasses() {
