@@ -571,7 +571,7 @@ async function _sbToken() {
 const EMPRESA_ID = 'rokbox_financeiro';
 
 // Versão visível no topo (ajuda a confirmar se o navegador pegou a última publicação)
-const APP_VERSION = 'v827/10-880';
+const APP_VERSION = 'v828/10-881';
 
 // ── AVISO DE VERSÃO NOVA + trava de salvar em ABA VELHA ───────────────────────────────────────
 // Se o site publicado estiver com versão MAIS NOVA que esta aba, mostra uma faixa "clique p/ atualizar"
@@ -16008,8 +16008,15 @@ function _autoDebitosCore(matchBanco) {
   let n = 0;
   extratoBancario.filter(t => t.valor < 0 && !debitoLinks[t.id] && matchBanco(t) && !diaFechado(t.data, t.banco) && !(typeof _mesCongeladoCR === 'function' && _mesCongeladoCR(t.data))).forEach(t => {
     const alvo = Math.abs(t.valor);
+    const _mesDeb = _ymDia(t.data);
     const fimMes = (t.data instanceof Date && !isNaN(t.data)) ? new Date(t.data.getFullYear(), t.data.getMonth() + 1, 0, 23, 59, 59) : null;
-    const cand = contasPagar.filter(c => !c.cancelado && !usados.has(chaveContaPagar(c)) && Math.abs((c.valor||0) - alvo) <= 0.02 && _contaNaoFutura(c, fimMes));
+    // TRAVA (Elaine 01/12): auto-concilia só conta do MESMO MÊS do débito, OU de mês ANTERIOR ainda EM ABERTO
+    // (boleto atrasado pago agora). NUNCA conta FUTURA (_contaNaoFutura — adiantado fica p/ conciliação manual,
+    // senão pega a parcela errada de mesmo valor no mês seguinte, ex. Mavicom 826). NUNCA conta de outro mês JÁ
+    // PAGA (era o bug: débito de novembro pegava a tarifa idêntica já paga de jun/jul/ago). Mesmo mês entra pago ou não.
+    const cand = contasPagar.filter(c => !c.cancelado && !usados.has(chaveContaPagar(c)) && Math.abs((c.valor||0) - alvo) <= 0.02
+      && _contaNaoFutura(c, fimMes)
+      && (_ymDia(c.vencimento) === _mesDeb || !c.pago));
     if (cand.length === 1) {
       const c = cand[0];
       const setPago = !c.pago;
