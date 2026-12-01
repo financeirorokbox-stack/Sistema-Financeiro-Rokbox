@@ -571,7 +571,7 @@ async function _sbToken() {
 const EMPRESA_ID = 'rokbox_financeiro';
 
 // Versão visível no topo (ajuda a confirmar se o navegador pegou a última publicação)
-const APP_VERSION = 'v826/10-879';
+const APP_VERSION = 'v827/10-880';
 
 // ── AVISO DE VERSÃO NOVA + trava de salvar em ABA VELHA ───────────────────────────────────────
 // Se o site publicado estiver com versão MAIS NOVA que esta aba, mostra uma faixa "clique p/ atualizar"
@@ -7493,7 +7493,7 @@ function buildConciliadoBanco(G) {
     if (Array.isArray(link.itens)) return link.itens;
     return link.chave ? [{ chave: link.chave, fornecedor: link.fornecedor, valor: link.valor, setPago: link.setPago }] : [];
   }
-  function vencISOconta(c) { return c.vencimento instanceof Date ? c.vencimento.toISOString().slice(0, 10) : (c.vencimento || ''); }
+  function vencISOconta(c) { const v = c && c.vencimento; if (v instanceof Date) return isNaN(v) ? '' : v.toISOString().slice(0, 10); if (typeof v === 'string' && v) return v.slice(0, 10); return ''; } // date-only seja Date OU string ISO (igual ao _vencISOconta global)
   function chaveContaPagar(c) { const venc = vencISOconta(c), emp = (c.empresa || '').trim(); return c.numero ? [c.numero, venc, emp].join('§') : [c.fornecedor, venc, (c.valor || 0).toFixed(2), emp].join('|'); }
   function dataLiquidacaoConta(c) {
     if (!c) return null;
@@ -11979,7 +11979,7 @@ function semanaDe(date) {
 //  - a MESMA tarifa em RK e ROKBOX não colida (o débito de uma empresa não marca a da outra).
 // Assim, um débito do banco só concilia/baixa a conta certa (número + vencimento + empresa), acabando
 // com o "baixou 3" e o cadeado nas parcelas futuras. Os vínculos antigos são migrados por _migrarChavesCP().
-function _vencISOconta(c) { return c.vencimento instanceof Date ? c.vencimento.toISOString().slice(0,10) : (c.vencimento || ''); }
+function _vencISOconta(c) { const v = c && c.vencimento; if (v instanceof Date) return isNaN(v) ? '' : v.toISOString().slice(0,10); if (typeof v === 'string' && v) return v.slice(0,10); return ''; } // date-only (10 chars) seja Date OU string ISO — senão a chave da conta muda e o débito vira "sem categoria"
 function chaveContaPagar(c) {
   const venc = _vencISOconta(c), emp = (c.empresa || '').trim();
   return c.numero ? [c.numero, venc, emp].join('§') : [c.fornecedor, venc, (c.valor||0).toFixed(2), emp].join('|');
