@@ -571,7 +571,7 @@ async function _sbToken() {
 const EMPRESA_ID = 'rokbox_financeiro';
 
 // Versão visível no topo (ajuda a confirmar se o navegador pegou a última publicação)
-const APP_VERSION = 'v829/10-882';
+const APP_VERSION = 'v830/10-883';
 
 // ── AVISO DE VERSÃO NOVA + trava de salvar em ABA VELHA ───────────────────────────────────────
 // Se o site publicado estiver com versão MAIS NOVA que esta aba, mostra uma faixa "clique p/ atualizar"
@@ -5776,6 +5776,28 @@ function _contaConciliadaBanco(c) {
   if ((String(c.categoria || '').toUpperCase() === 'ESTORNO') || c._origemEstorno) return true;
   return false;
 }
+// liq_banco da conta p/ a FOTO do mês: o dinheiro REALMENTE saiu no banco NAQUELE mês.
+// Conta normal: tem débito conciliado (_contaConciliadaBanco). ESTORNO (não sai como débito próprio, foi abatido no
+// repasse do gateway): só conta como "no banco" se o recebimento NEGATIVO ligado está num repasse conciliado cuja
+// DATA cai no MESMO mês da liquidação da conta. Ex.: estorno pago 30/11 mas abatido no repasse de 01/12 NÃO é de
+// novembro (liq_banco=false → fica "a liquidar", entra em dezembro). Evita o estorno entrar no mês errado.
+function _cpLiqBanco(c) {
+  if (!c) return false;
+  const _ehEst = (String(c.categoria || '').toUpperCase() === 'ESTORNO') || c._origemEstorno;
+  if (!_ehEst) return _contaConciliadaBanco(c);
+  // Estorno: marca "fora do mês" (false) SÓ quando dá p/ PROVAR que o repasse que o abateu caiu em OUTRO mês que
+  // não o da liquidação (ex.: pago 30/11 mas abatido no repasse de 01/12 → não é de novembro). Acha o repasse pelo
+  // recebimento NEGATIVO ligado com segurança (_estornoChave). Sem vínculo seguro OU repasse ainda não conciliado →
+  // confia no dataPag (que o v826/estornoParaPagar já põem = data do repasse) e MANTÉM na foto — não derruba estorno
+  // legítimo por falta de rastro (ex.: estorno de mês anterior lançado sem _estornoChave).
+  const r = recebimentosConsolidado.find(x => x._estornoChave && x._estornoChave === chaveContaPagar(c));
+  if (!r) return true;
+  const bd = dataRepasseBanco(r);
+  if (!bd) return true;
+  // mês AAAA-MM: string ISO via slice (sem new Date, que desloca o fuso e viraria 01/12 em novembro); Date = local.
+  const _m = d => { if (!d) return ''; if (typeof d === 'string') return d.slice(0, 7); const dt = (d instanceof Date) ? d : new Date(d); return isNaN(dt) ? '' : dt.getFullYear() + '-' + String(dt.getMonth() + 1).padStart(2, '0'); };
+  return _m(bd) === _m(dataLiquidacaoConta(c) || c.dataPag); // repasse PROVADO em outro mês → false; senão mantém
+}
 // Célula da coluna Liquidação do Contas a Pagar: mostra a data e, quando a conta está paga MAS sem débito
 // conciliado no banco (entrou pela dataPag, item 1), marca "⚠ não conciliada".
 function _celLiq(c, vazio) {
@@ -5869,12 +5891,12 @@ function pagamentosDaLinha(l) {
   const pedId = String(l.f.pedido);
   const out = [];
   // Cada pagamento traz: valor (BRUTO), liq (LÍQUIDO = o que caiu no banco) e taxa. Boleto/PIX/dinheiro: líquido = valor, taxa 0.
-  if (l._avulso) { const a = boletosAvulsos[l._avIdx] || {}; if (a.dataPagamento) { const v = a.valorPago != null ? a.valorPago : (a.valorTitulo || 0); out.push({ data: _dataBancoBoleto('AV:' + l._avIdx, a.dataPagamento, v), valor: v, liq: v, taxa: 0 }); } return out; }
+  if (l._avulso) { const a = boletosAvulsos[l._avIdx] || {}; if (a.dataPagamento) { const v = a.valorPago != null ? a.valorPago : (a.valorTitulo || 0); out.push({ data: _dataBancoBoleto('AV:' + l._avIdx, a.dataPagamento, v), valor: v, liq: v, taxa: 0, _bancoOk: !!_dataBancoBoleto('AV:' + l._avIdx, null, v) }); } return out; }
   if (l.cat === 'Boleto Itaú') {
     const bPed = getBoletosPorPedido().find(b => String(b.pedido) === pedId);
     // Se a LINHA é de uma parcela específica (l.f.key), só conta O PAGAMENTO DELA — senão cada linha de
     // parcela somava TODAS as parcelas pagas do pedido e multiplicava (ex.: #40041 saía 3x no export).
-    if (bPed) getParcelas(bPed).forEach(p => { if (l.f && l.f.key && p.key !== l.f.key) return; const cob = boletoCobrancaStatus[p.key]; if (cob && cob.pago && cob.dataPagamento) { const v = cob.valorPago != null ? cob.valorPago : p.valor; out.push({ data: _dataBancoBoleto(pedId, cob.dataPagamento, v), valor: v, liq: v, taxa: 0 }); } });
+    if (bPed) getParcelas(bPed).forEach(p => { if (l.f && l.f.key && p.key !== l.f.key) return; const cob = boletoCobrancaStatus[p.key]; if (cob && cob.pago && cob.dataPagamento) { const v = cob.valorPago != null ? cob.valorPago : p.valor; out.push({ data: _dataBancoBoleto(pedId, cob.dataPagamento, v), valor: v, liq: v, taxa: 0, _bancoOk: !!_dataBancoBoleto(pedId, null, v) }); } });
     return out;
   }
   recebimentosConsolidado.filter(r => r.data && String(r.nped || '').split(',').map(s => s.trim()).includes(pedId)).forEach(r => {
@@ -5889,7 +5911,9 @@ function pagamentosDaLinha(l) {
     // Repasse de gateway NÃO conciliado no banco, em mês ABERTO: ainda não caiu → NÃO é liquidado,
     // sai da lista por Liquidação (fica em aberto até conciliar). Mês fechado/congelado: comportamento antigo.
     if (_rep && !_bd && !_mesCongeladoCR(r.data)) return;
-    out.push({ data: _bd || r.data, valor: +valor.toFixed(2), liq: +(liqTot * ratio).toFixed(2), taxa: +((r.taxa || 0) * ratio).toFixed(2), _conciliado: !!_bd, _repasse: _rep });
+    // _bancoOk: caiu no banco. Repasse de gateway só chega aqui já conciliado (o não-conciliado retornou acima);
+    // PIX(Extrato)/dinheiro já são crédito do banco e não re-conciliam depois (não contam 2x) → ok.
+    out.push({ data: _bd || r.data, valor: +valor.toFixed(2), liq: +(liqTot * ratio).toFixed(2), taxa: +((r.taxa || 0) * ratio).toFixed(2), _conciliado: !!_bd, _repasse: _rep, _bancoOk: _rep ? !!_bd : true });
   });
   return out;
 }
@@ -5946,7 +5970,7 @@ function _crRowsAOA(semFiltro) {
       const _de = _asDate(l._entradaData);
       if (_ve > 0.005 && !(_dfOn && !passaData(_de))) {
         const rke = pedNum + '|' + (_de ? new Date(_de).toISOString().slice(0, 10) : '') + '|' + _ve.toFixed(2) + '|' + _ve.toFixed(2);
-        if (!_rowKeyEmit.has(rke)) { _rowKeyEmit.add(rke); const _rr = mkRow(_de, _ve, _ve, 'Pago', 0); _rr._fv = _de; _rr._fl = _de; rows.push(_rr); _pedComLinha.add(pedNum); }
+        if (!_rowKeyEmit.has(rke)) { _rowKeyEmit.add(rke); const _rr = mkRow(_de, _ve, _ve, 'Pago', 0); _rr._fv = _de; _rr._fl = _de; _rr._liqBanco = true; rows.push(_rr); _pedComLinha.add(pedNum); }
       }
       return;
     }
@@ -5971,7 +5995,7 @@ function _crRowsAOA(semFiltro) {
       if (_rowKeyEmit.has(rk)) return;
       _rowKeyEmit.add(rk);
       // Valor = BRUTO; Recebido = LÍQUIDO (o que caiu no banco); Taxa = a taxa do gateway.
-      { const _rr = mkRow(pg.data, +pg.valor.toFixed(2), liqRow, 'Pago', pg.taxa || 0); _rr._fv = vencDt; _rr._fl = _asDate(pg.data); rows.push(_rr); }
+      { const _rr = mkRow(pg.data, +pg.valor.toFixed(2), liqRow, 'Pago', pg.taxa || 0); _rr._fv = vencDt; _rr._fl = _asDate(pg.data); _rr._liqBanco = (pg._bancoOk !== false); rows.push(_rr); }
       _pedComLinha.add(pedNum);
     });
     const pendente = +((l.f.valor || 0) - somaPag).toFixed(2);
@@ -6124,7 +6148,10 @@ async function _syncPowerBI() {
     data_liquidacao: dISO(r[0]), vencimento: dISO(r[1]), pedido: r[2] || null, cliente: r[3] || '',
     situacao: r[4] || '', competencia: r[5] || '', valor_bruto: +(+r[6] || 0).toFixed(2),
     recebido_liquido: +(+r[10] || 0).toFixed(2), taxa: +(+r[12] || 0).toFixed(2), descricao: r[13] || '',
-    canal_pagamento: r[15] || '', empresa: r[20] || ''
+    canal_pagamento: r[15] || '', empresa: r[20] || '',
+    // liq_banco: o dinheiro REALMENTE caiu/conciliou no banco (boleto/gateway conciliado; PIX/dinheiro já é crédito).
+    // false = marcado Pago mas ainda sem crédito no banco (ex.: boleto na baixa, crédito compensa depois) → "a liquidar".
+    liq_banco: (r._liqBanco !== false)
   }));
   // atraso_real por linha Em Aberto = o que o cliente REALMENTE ainda deve (limitado pela falta real do pedido:
   // crédito de devolução e repasse de gateway já abatem). Pedido quitado/sobra → 0 (não é atraso). Avulso (sem
@@ -6180,6 +6207,9 @@ async function _syncPowerBI() {
       categoria: catContaPagar(c) || '', empresa: c.empresa || '', valor: +(+c.valor || 0).toFixed(2),
       vencimento: dISO(c.vencimento), data_pagamento: dISO(c.dataPag), data_liquidacao: dISO(dataLiquidacaoConta(c)),
       situacao: sit, pago: !!c.pago, cancelado: canc, status: sit, nao_conciliada: !!(c.pago && !_contaConciliadaBanco(c)),
+      // liq_banco: o débito REALMENTE saiu/conciliou no banco NESTE mês. Estorno: só se o repasse que o abateu cair
+      // no mesmo mês da liquidação (senão entraria no mês errado). false = "a liquidar".
+      liq_banco: _cpLiqBanco(c),
       // Rateio (aditivo, NÃO muda o total nem o que o Power BI já lê): cada linha com empresa/subgrupo/categoria/valor.
       // O painel Financeiro usa isso pra jogar cada pedaço no grupo/categoria certos. Sem rateio fica [].
       rateio: Array.isArray(c.rateio) ? c.rateio.filter(r => (+r.valor || 0) !== 0).map(r => ({ empresa: r.empresa || '', grupo: r.grupo || '', categoria: r.categoria || '', colecao: r.colecao || '', valor: +(+r.valor || 0).toFixed(2) })) : [],
@@ -14986,6 +15016,17 @@ function reabrirDia(dk) {
 // Fecha um mês (YYYY-MM): confere se a conciliação BATE e trava TUDO daquele mês
 // (nada muda nem apaga). É admin. Reaproveita diaFechado/contaTravadaPorFechamento.
 function mesLabel(mk) { const [a, m] = mk.split('-'); const nm = ['jan','fev','mar','abr','mai','jun','jul','ago','set','out','nov','dez'][(+m) - 1] || m; return `${nm}/${a}`; }
+// Divide as linhas do mês mk em: FOTO (o dinheiro caiu/conciliou no banco: liq_banco !== false) e A LIQUIDAR
+// (marcado Pago no sistema mas ainda SEM crédito/débito no banco neste mês → fica FORA da foto e entra no mês em que
+// o banco confirmar). Linha em aberto (sem data de liquidação) não entra em nenhum dos dois. Usado pelo fecharMes.
+function _fotoMesSplit(cr, cp, mk) {
+  const _doMk = r => String(r.data_liquidacao || '').slice(0, 7) === mk;
+  const _conf = r => r.liq_banco !== false; // compat: foto antiga (sem o campo) conta como confirmada
+  const fotoCR = [], aLiqCR = [], fotoCP = [], aLiqCP = [];
+  (cr || []).forEach(r => { if (!_doMk(r)) return; (_conf(r) ? fotoCR : aLiqCR).push(r); });
+  (cp || []).forEach(r => { if (!_doMk(r)) return; (_conf(r) ? fotoCP : aLiqCP).push(r); });
+  return { fotoCR, fotoCP, aLiqCR, aLiqCP };
+}
 async function fecharMes(mk) {
   if (!currentUser || !currentUser.admin) { alert('Só administrador pode fechar o mês.'); return; }
   if (!/^\d{4}-\d{2}$/.test(mk || '')) { alert('Selecione um mês.'); return; }
@@ -15002,20 +15043,33 @@ async function fecharMes(mk) {
   const _totDevMes = (devolucoes || []).filter(d => (_diaCalBling(d.dataTroca) || '').slice(0, 7) === mk).reduce((s, d) => s + (+d.valorPago || 0), 0);
   const _impDev = devolucoesImportadoEm ? (fmtDate(devolucoesImportadoEm) + ' ' + new Date(devolucoesImportadoEm).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })) : 'nunca importada';
   const infoDev = `\n📋 Devoluções (planilha OFICIAL): importada em ${_impDev}. Total de devoluções de ${mesLabel(mk)}: ${fmtVal(_totDevMes)} (confira se bate com o total da planilha).`;
-  const msg = `Fechar o mês de ${mesLabel(mk)}?\n\n`
-    + (aviso ? aviso + '\nRecomendo conciliar/categorizar antes. ' : '✅ A conciliação do mês bate (tudo conciliado). ')
-    + infoDev
-    + `\n\nAo fechar, EU GERO a foto oficial (crFechado/cpFechado) deste mês a partir do relatório correto, e travo tudo. Nada mais muda nem é excluído. Você pode reabrir depois (admin).`
-    + (aviso ? '\n\nFechar MESMO ASSIM?' : '');
-  if (!confirm(msg)) return;
-  // ── FOTO OFICIAL (Etapa 2): gera crFechado/cpFechado do mês a partir do CR/CP CORRETOS. BLOQUEIA se não gerar. ──
+  // ── FOTO OFICIAL (Etapa 2): gera o CR/CP CORRETOS do mês ANTES de perguntar, pra já mostrar o que entra na foto
+  // e o que fica "a liquidar". BLOQUEIA se não conseguir gerar. (A remontagem é refeita, nada é publicado ainda.)
   let _r = null; try { _r = await _syncPowerBI(); } catch (e) { _r = { erro: (e && e.message) || String(e) }; }
   if (!_r || _r.abortado || _r.erro) { alert('⛔ NÃO fechei o mês: não consegui gerar a foto oficial (a remontagem do relatório falhou ou veio incompleta). Tire a busca/filtro do Contas a Receber e tente de novo.' + (_r && _r.erro ? '\n\n' + _r.erro : '')); return; }
   const _cr = (await loadData('flatCR')) || [];
   const _cp = (await loadData('flatCP')) || [];
-  const _doMk = r => String(r.data_liquidacao || '').slice(0, 7) === mk; // foto = SÓ as pagas/liquidadas no mês; em aberto fica vivo e entra no mês do PAGAMENTO (regra: pagou em out, entra em out)
-  const fotoCR = _cr.filter(_doMk), fotoCP = _cp.filter(_doMk);
-  if (!fotoCR.length && !fotoCP.length) { alert('⛔ NÃO fechei o mês: a foto oficial ficou VAZIA (sem linhas de Contas a Receber/Pagar nesse mês). Confira os dados do mês antes de fechar.'); return; }
+  // FOTO = SÓ o que CAIU NO BANCO no mês (liq_banco). O que está "Pago" no sistema mas ainda sem crédito/débito no
+  // banco neste mês fica FORA da foto ("a liquidar") e entra no mês em que o banco confirmar — assim não conta 2x
+  // quando você conciliar o mês seguinte. "A liquidar" só INFORMA aqui, não impede o fechamento.
+  const { fotoCR, fotoCP, aLiqCR, aLiqCP } = _fotoMesSplit(_cr, _cp, mk);
+  if (!fotoCR.length && !fotoCP.length) { alert('⛔ NÃO fechei o mês: a foto oficial ficou VAZIA (sem linhas de Contas a Receber/Pagar nesse mês já confirmadas no banco). Confira os dados do mês antes de fechar.'); return; }
+  const _soma = arr => fmtVal(arr.reduce((s, r) => s + (+r.valor_bruto || +r.valor || 0), 0));
+  let infoLiq = '';
+  if (aLiqCR.length || aLiqCP.length) {
+    infoLiq = `\n\n⏳ A LIQUIDAR (ficam FORA da foto e entram no mês em que o banco confirmar):`
+      + (aLiqCR.length ? `\n   • Receber: ${aLiqCR.length} linha(s) marcadas Pago sem crédito no banco em ${mesLabel(mk)} (${_soma(aLiqCR)}).` : '')
+      + (aLiqCP.length ? `\n   • Pagar: ${aLiqCP.length} conta(s) pagas sem débito conciliado em ${mesLabel(mk)} (${_soma(aLiqCP)}).` : '')
+      + `\n   (Isso é só aviso, não impede o fechamento.)`;
+  }
+  const msg = `Fechar o mês de ${mesLabel(mk)}?\n\n`
+    + (aviso ? aviso + '\nRecomendo conciliar/categorizar antes. ' : '✅ A conciliação do mês bate (tudo conciliado). ')
+    + infoDev
+    + `\n\n📸 A foto oficial vai com ${fotoCR.length} linha(s) no Receber e ${fotoCP.length} no Pagar (SÓ o que caiu no banco).`
+    + infoLiq
+    + `\n\nAo fechar, travo tudo do mês. Nada mais muda nem é excluído. Você pode reabrir depois (admin).`
+    + (aviso ? '\n\nFechar MESMO ASSIM?' : '');
+  if (!confirm(msg)) return;
   crFechado[mk] = fotoCR; cpFechado[mk] = fotoCP;
   await saveData('crFechado', crFechado);
   await saveData('cpFechado', cpFechado);
@@ -15028,7 +15082,8 @@ async function fecharMes(mk) {
   await saveData('mesesFechados', mesesFechados);
   try { atualizarSaude(); } catch (e) {}
   if (typeof renderBanco === 'function') renderBanco();
-  alert('✅ Mês de ' + mesLabel(mk) + ' fechado. Foto oficial gerada: ' + fotoCR.length + ' linha(s) no Contas a Receber e ' + fotoCP.length + ' no Contas a Pagar.');
+  alert('✅ Mês de ' + mesLabel(mk) + ' fechado. Foto oficial gerada: ' + fotoCR.length + ' linha(s) no Contas a Receber e ' + fotoCP.length + ' no Contas a Pagar (só o que caiu no banco).'
+    + ((aLiqCR.length || aLiqCP.length) ? '\n⏳ ' + (aLiqCR.length + aLiqCP.length) + ' linha(s) "a liquidar" ficaram FORA da foto (entram no mês em que o banco confirmar).' : ''));
 }
 function reabrirMes(mk) {
   if (!currentUser || !currentUser.admin) { alert('Só administrador pode reabrir o mês.'); return; }
