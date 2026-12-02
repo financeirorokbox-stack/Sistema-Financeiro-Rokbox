@@ -571,7 +571,7 @@ async function _sbToken() {
 const EMPRESA_ID = 'rokbox_financeiro';
 
 // Versão visível no topo (ajuda a confirmar se o navegador pegou a última publicação)
-const APP_VERSION = 'v828/10-881';
+const APP_VERSION = 'v829/10-882';
 
 // ── AVISO DE VERSÃO NOVA + trava de salvar em ABA VELHA ───────────────────────────────────────
 // Se o site publicado estiver com versão MAIS NOVA que esta aba, mostra uma faixa "clique p/ atualizar"
@@ -739,6 +739,10 @@ let _baseKey = {};  // chave -> base carregada (p/ merge 3-vias nas chaves de li
 // carga que veio vazia zerar os vínculos (foi o que esvaziou o debitoLinks em 12/11). Igual à trava do flatCR.
 const _TRUNC_PROT = new Set(['debitoLinks', 'extratoLinks', 'repasseLinks', 'receitaLinks', 'extratoBancario']);
 let _permitirTruncLinks = false; // uma operação que reduz em massa de propósito seta isto durante a gravação
+// CONCORRÊNCIA FAIL-CLOSED: nessas chaves são o núcleo financeiro. Se NÃO der pra confirmar o atualizado_em do
+// banco antes de gravar (sem baseline na sessão OU a checagem falhou), NÃO grava — evita overwrite cego de uma
+// alteração feita fora da aba. Dá o aviso pra F5. (Demais chaves seguem fail-open: offline não trava o salvar.)
+const _CONCORR_CRITICAS = new Set(['contasPagar', 'recebimentosConsolidado', 'debitoLinks', 'pedidos']);
 // ── TRAVA DE MÊS FECHADO ──────────────────────────────────────────────────
 // Nenhuma rotina automática pode ALTERAR, MESCLAR ou APAGAR uma conta com vencimento OU pagamento em mês
 // FECHADO. Só ação MANUAL ("Ajuste de mês fechado"), que passa opts.ajusteMesFechado ou liga o flag abaixo.
@@ -892,9 +896,30 @@ async function saveData(key, data, opts) {
   // regravar por cima, sem trava de concorrência (senão o robô grava e o botão manual fica bloqueado = flat* velho).
   // A trava continua valendo para as chaves de DADOS (pedidos, contasPagar, recebimentos, etc.).
   const _ehFlat = /^flat/.test(key);
+  const _critica = _CONCORR_CRITICAS.has(key);
+  // FAIL-CLOSED (crítica sem baseline): se a sessão não tem o atualizado_em desta chave, não dá pra saber se o
+  // banco mudou → NÃO grava (evita overwrite cego). Dê F5 pra carregar a versão do banco antes de salvar.
+  if (_critica && !_ehFlat && !_verKey[key]) {
+    // Sem baseline nesta aba (ex.: boot offline): não dá pra saber se o banco mudou → não grava por cima.
+    // A alteração NÃO some: fica PENDENTE (guardada local, sobrevive ao F5; reenvia quando houver referência).
+    _pendentesSync[key] = { em: new Date().toISOString(), erro: 'sem referência (atualizado_em) nesta aba' };
+    try { _setPendenteLocal(key, writeStr); } catch (e) {}
+    try { _salvarPendentes(); } catch (e) {}
+    _avisoConc(`Não dá pra confirmar a versão de "${key}" no banco nesta aba (sem referência). Para não sobrescrever às cegas, NÃO gravei por cima, MAS sua alteração está guardada como PENDENTE (não sumiu). Dê F5 em ${_telaDaChave(key)} pra carregar a versão do banco e conferir; o aviso traz o botão "Reenviar".`);
+    try { _atualizarAvisoSync(); } catch (e) {}
+    return false;
+  }
   try {
     if (_verKey[key] && !_ehFlat) {
-      const meta = await sbFetch('GET', null, `?device_id=eq.${getDeviceId()}&chave=eq.${encodeURIComponent(key)}&select=atualizado_em`);
+      // Confirma o atualizado_em do banco ANTES de gravar por cima. Em chave crítica, se a rede falhar,
+      // tenta de novo (3x, 1-2s) antes de decidir; só desiste se as 3 falharem (garantia #2).
+      let meta = null, _confOk = false, _ultErro = '';
+      const _tentConc = _critica ? 3 : 1;
+      for (let _t = 1; _t <= _tentConc && !_confOk; _t++) {
+        try { meta = await sbFetch('GET', null, `?device_id=eq.${getDeviceId()}&chave=eq.${encodeURIComponent(key)}&select=atualizado_em`); _confOk = true; }
+        catch (e) { _ultErro = (e && e.message) || String(e); if (_t < _tentConc) await new Promise(r => setTimeout(r, 1000 * _t)); } // 1s, depois 2s
+      }
+      if (!_confOk) throw new Error('não confirmou atualizado_em após ' + _tentConc + ' tentativa(s): ' + _ultErro);
       const dbAt = (meta && meta[0] && meta[0].atualizado_em) || null;
       if (dbAt && dbAt > _verKey[key]) {             // banco MAIS NOVO → não sobrescreve cego
         const rr = await sbFetch('GET', null, `?device_id=eq.${getDeviceId()}&chave=eq.${encodeURIComponent(key)}&select=valor`);
@@ -912,7 +937,19 @@ async function saveData(key, data, opts) {
         }
       }
     }
-  } catch (e) { /* conferência falhou (offline): segue o fluxo normal, não trava a gravação */ }
+  } catch (e) {
+    // FAIL-CLOSED (crítica): não deu pra confirmar o atualizado_em (rede/tempo), mesmo tentando de novo →
+    // NÃO grava por cima. A alteração NÃO some: fica PENDENTE (guardada local, sobrevive ao F5; reenvia quando a rede voltar).
+    if (_critica && !_ehFlat) {
+      _pendentesSync[key] = { em: new Date().toISOString(), erro: 'conc: ' + ((e && e.message) || String(e)) };
+      try { _setPendenteLocal(key, writeStr); } catch (e2) {}
+      try { _salvarPendentes(); } catch (e2) {}
+      _avisoConc(`Não consegui confirmar a versão de "${key}" no banco (rede), mesmo tentando de novo. Para não sobrescrever às cegas, NÃO gravei por cima, MAS sua alteração está guardada como PENDENTE (não sumiu): clique "Reenviar" no aviso quando a rede voltar, ou dê F5 em ${_telaDaChave(key)} pra ver a versão do banco e conferir.`);
+      try { _atualizarAvisoSync(); } catch (e2) {}
+      return false;
+    }
+    /* não-crítica: conferência falhou (offline) → segue o fluxo normal, não trava a gravação */
+  }
   // ── TRAVA ANTI-TRUNCAMENTO (2b): bloqueia QUALQUER redução AUTOMÁTICA de vínculos/extrato. ──
   // Só uma ação MANUAL (que passa opts.reduzOk, ou liga _permitirTruncLinks) pode reduzir. Nenhuma rotina
   // automática (boot, sync, heal, importação) apaga: isso impede que uma carga vazia/stale zere o extrato ou os vínculos.
@@ -1102,7 +1139,9 @@ async function loadDataBulk(keys) {
   const out = {};
   for (const k of keys) {
     // Chave PENDENTE: o valor local não-sincronizado GANHA (não deixa a nuvem velha sobrescrever) — Fase 2.
-    if (_pendentesSync[k]) { const pv = _getPendenteLocal(k); if (pv != null) { try { out[k] = JSON.parse(pv); continue; } catch (e) {} } }
+    // Mesmo pendente, se a nuvem respondeu, guardo o atualizado_em/base dela: assim o próximo save tem
+    // referência e a trava fail-closed não fica presa pedindo F5 numa chave crítica (ex.: pedidos/contasPagar).
+    if (_pendentesSync[k]) { const pv = _getPendenteLocal(k); if (pv != null) { try { const _p = JSON.parse(pv); if (cloud[k] != null && cloudAt[k]) { _verKey[k] = cloudAt[k]; if (_idFns[k]) { try { _baseKey[k] = JSON.parse(cloud[k]); } catch (e) {} } } out[k] = _p; continue; } catch (e) {} } }
     let val = null;
     if (cloud[k] != null) {
       try { val = JSON.parse(cloud[k]); } catch(e) { val = null; }
