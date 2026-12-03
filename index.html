@@ -571,7 +571,7 @@ async function _sbToken() {
 const EMPRESA_ID = 'rokbox_financeiro';
 
 // Versão visível no topo (ajuda a confirmar se o navegador pegou a última publicação)
-const APP_VERSION = 'v830/10-883';
+const APP_VERSION = 'v831/10-884';
 
 // ── AVISO DE VERSÃO NOVA + trava de salvar em ABA VELHA ───────────────────────────────────────
 // Se o site publicado estiver com versão MAIS NOVA que esta aba, mostra uma faixa "clique p/ atualizar"
@@ -6400,8 +6400,10 @@ function _exportBalancete(opts) {
     (contasPagar || []).forEach(c => {
       if (!c.pago || !_ehEstornoNetado(c)) return; // critério ÚNICO (mesmo do export conciliado)
       const mesE = _mesDe(c.dataPag); if (!mesE) return;
-      // Mês fechado não muda sozinho — SALVO os meses marcados em opts.grossUpMeses (usados só pra GERAR a foto oficial do mês, ex.: outubro).
-      if (typeof _mesCongeladoCR === 'function' && _mesCongeladoCR(c.dataPag) && !_grossUp.includes(mesE)) return;
+      // Mês OFICIALMENTE fechado (em mesesFechados) não muda sozinho — SALVO os meses em opts.grossUpMeses (usados só
+      // pra GERAR a foto oficial daquele mês). Mês REABERTO (fora de mesesFechados, mesmo tendo foto crFechado/cpFechado)
+      // faz o gross-up AO VIVO — senão o Balancete do mês reaberto fica sem a linha ESTORNOS e não bate com o CP.
+      if (mesesFechados.includes(mesE) && !_grossUp.includes(mesE)) return;
       const v = +(+c.valor || 0).toFixed(2); if (!(v > 0.005)) return;
       const gw = /rede/i.test(c.descricao || '') ? 'Rede' : 'PayPal';
       const empE = _normEmp(c.empresa || 'Rokbox');
@@ -6419,7 +6421,9 @@ function _exportBalancete(opts) {
   let _rows = rows;
   try {
     if (!opts.semFoto && balanceteFechado && typeof balanceteFechado === 'object') {
-      const fm = Object.keys(balanceteFechado).filter(m => Array.isArray(balanceteFechado[m]) && balanceteFechado[m].length);
+      // Só sobrepõe a foto de mês OFICIALMENTE fechado (em mesesFechados). Mês REABERTO volta a seguir o cálculo ao vivo
+      // (ignora a foto antiga até ser fechado de novo) — out continua pela foto porque segue em mesesFechados.
+      const fm = Object.keys(balanceteFechado).filter(m => Array.isArray(balanceteFechado[m]) && balanceteFechado[m].length && mesesFechados.includes(m));
       if (fm.length) { _rows = rows.filter(r => !fm.includes(r.mes)); fm.forEach(m => balanceteFechado[m].forEach(fr => _rows.push(fr))); }
     }
   } catch (e) { console.warn('overlay foto Balancete falhou:', e.message); }
@@ -14942,9 +14946,11 @@ function banksDoFechamento(dk) {
 // MÊS fechado ('YYYY-MM'): trava TUDO daquele mês (qualquer banco). Reaproveitado por diaFechado e contaTravadaPorFechamento.
 function mesKeyOf(date) { const k = diaKey(date); return k ? k.slice(0, 7) : null; }
 function mesEstaFechado(date) { const m = mesKeyOf(date); return !!m && mesesFechados.includes(m); }
-// Mês "congelado" p/ a exportação do CR: fechado (mesesFechados) OU com planilha oficial salva (crFechado/cpFechado).
-// Blindagem: julho tem planilha congelada mas pode NÃO estar em mesesFechados — mesmo assim não deve ser tocado.
-function _mesCongeladoCR(date) { const m = mesKeyOf(date); if (!m) return false; if (mesesFechados.includes(m)) return true; try { if ((typeof crFechado !== 'undefined' && crFechado && crFechado[m]) || (typeof cpFechado !== 'undefined' && cpFechado && cpFechado[m])) return true; } catch (e) {} return false; }
+// Mês "congelado" = SOMENTE os que estão em mesesFechados (fonte única da verdade). A FOTO (crFechado/cpFechado) NÃO
+// congela por si: um mês REABERTO (tirado de mesesFechados pelo admin em reabrirMes) volta a ser editável mesmo tendo
+// foto guardada. Antes a existência da foto de novembro congelava o mês reaberto e a trava do saveData bloqueava TODA
+// gravação do contasPagar (e o gross-up do Balancete era pulado). Reabrir é ação deliberada de admin → mês editável. [mês-reaberto]
+function _mesCongeladoCR(date) { const m = mesKeyOf(date); return !!m && mesesFechados.includes(m); }
 // VENDAS fechadas (separado do financeiro): mês com foto vendasFechado tirada. O sync para de mexer nos pedidos desse mês.
 function _ymDia(v) { if (!v) return ''; if (typeof v === 'string') { const m = v.match(/^(\d{4}-\d{2})/); if (m) return m[1]; } const d = v instanceof Date ? v : new Date(v); return isNaN(d) ? '' : (d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0')); }
 function _mesVendasFechado(v) { const m = _ymDia(v); return !!m && (vendasFechadas || []).includes(m); }
@@ -15073,6 +15079,10 @@ async function fecharMes(mk) {
   crFechado[mk] = fotoCR; cpFechado[mk] = fotoCP;
   await saveData('crFechado', crFechado);
   await saveData('cpFechado', cpFechado);
+  // Congela TAMBÉM a foto do Balancete do mês (cálculo ao vivo COM o gross-up de estorno DESTE mês), pra o Painel/Balancete
+  // ficar imune a recálculo igual ao CR/CP. Reversível: ao reabrir o mês a foto é ignorada (recalcula ao vivo); basta
+  // apagar balanceteFechado[mk] pra descartá-la. A foto de outubro (feita à mão) e jun–set não são tocadas.
+  let _nBal = 0; try { _nBal = await _congelarBalanceteMes(mk); } catch (e) { console.warn('congelar Balancete falhou:', e && e.message); }
   // Registra QUEM fechou e QUANDO.
   const _log = (await loadData('fechamentoLog')) || {};
   _log[mk] = { por: (currentUser && (currentUser.user || currentUser.email)) || 'admin', em: new Date().toISOString() };
@@ -15083,6 +15093,7 @@ async function fecharMes(mk) {
   try { atualizarSaude(); } catch (e) {}
   if (typeof renderBanco === 'function') renderBanco();
   alert('✅ Mês de ' + mesLabel(mk) + ' fechado. Foto oficial gerada: ' + fotoCR.length + ' linha(s) no Contas a Receber e ' + fotoCP.length + ' no Contas a Pagar (só o que caiu no banco).'
+    + '\n📊 Balancete congelado: ' + _nBal + ' linha(s) (com o gross-up dos estornos).'
     + ((aLiqCR.length || aLiqCP.length) ? '\n⏳ ' + (aLiqCR.length + aLiqCP.length) + ' linha(s) "a liquidar" ficaram FORA da foto (entram no mês em que o banco confirmar).' : ''));
 }
 function reabrirMes(mk) {
@@ -16909,6 +16920,7 @@ function renderCompras() {
       <button class="btn ghost sm" onclick="abrirDeParaFornecedores()" title="Ver/editar o de-para de fornecedores: apelido da planilha → nome oficial em Compras.">🔗 Fornecedores da planilha</button>
       <button class="btn ghost sm" onclick="abrirColecoesPL()" title="Cadastro de coleções PL (código, apelidos, % e custos fixos). O campo Coleção/PL de cada item liga por aqui.">🧷 Coleções PL</button>
       <button class="btn ghost sm" onclick="abrirUnificarColecoes()" title="Liga os lançamentos antigos ao código da coleção PL (por nome e apelidos). Mostra prévia antes de aplicar.">🧩 Unificar coleções</button>
+      <button class="btn ghost sm" onclick="rateioRetroativoCompras()" title="Monta o rateio (empresa+categoria+coleção) das parcelas de compra de meses abertos que ainda estão sem rateio. Mostra a lista, faz backup e NÃO mexe nas que já têm rateio.">🧮 Montar rateio que falta</button>
       <button class="btn ok sm" id="cmp-sync-drive" onclick="sincronizarPedidosCompras()" title="Lê os PDFs de pedido dos fornecedores na pasta 'Pedidos de Compras' do Drive e importa os novos (não duplica). Pode clicar quantas vezes quiser.">☁ Sincronizar pedidos</button>
       <button class="btn ok sm" onclick="abrirLancarRomaneio()" title="Bate um romaneio (foto do WhatsApp) na mão, rápido: fornecedor + entrega uma vez, e os itens em sequência.">📸 Lançar romaneio</button>
       <button class="btn ok sm" onclick="escolherRomaneioPDF()" title="Sobe o PDF do romaneio/pedido (grade por tamanho, ex.: oficina). Você escolhe o arquivo, confere os itens e marca o que quer lançar.">📄 Importar PDF</button>
@@ -17140,11 +17152,13 @@ function salvarConferirPedido(pedidoId) {
     const _numPed = (itens[0] && itens[0]._pedidoNum) || '';
     const _colecoes = [...new Set(itens.map(c => c.colecao).filter(Boolean))].join(', ');
     const _nPag = pagasParc.length, _nTot = _nPag + editaveis.length;
+    const { grupos: _grpR, total: _totR } = _gruposRateioCompra(itens);
+    const _catR = _catPrincipalCompra(_grpR, template.categoria || '');
     editaveis.forEach((p, k) => contasPagar.push({
       numero: '', fornecedor: template.fornecedor || forn,
       descricao: _numPed ? descricaoPedidoCompra(_numPed, _colecoes, _nPag + k, _nTot) : (template.descricao || ('Pedido ' + forn)),
-      categoria: template.categoria || '', observacao: template.observacao || '', empresa: template.empresa || '',
-      rateio: [], vencimento: p.venc ? new Date(p.venc + 'T12:00:00') : (template.vencimento || null),
+      categoria: _catR || template.categoria || '', observacao: template.observacao || '', empresa: template.empresa || '',
+      rateio: _rateioParcelaCompra(_grpR, _totR, p.valor), vencimento: p.venc ? new Date(p.venc + 'T12:00:00') : (template.vencimento || null),
       dataPag: null, valor: p.valor, situacao: 'Em Aberto', pago: false, _compraPedidoId: pedidoId
     }));
   } else if (pagasParc.length && Math.abs(totalFinal - todasParc.reduce((s, c) => s + (c.valor || 0), 0)) > 0.01) {
@@ -17204,11 +17218,13 @@ function receberPedidoCompra(pedidoId) {
           if (!_ajustarVencsMesFechado(novas)) { alert('Reparcelamento cancelado — mantive as parcelas atuais.'); }
           else {
           contasPagar = contasPagar.filter(c => c._compraPedidoId !== pedidoId);
+          const { grupos: _grpR, total: _totR } = _gruposRateioCompra(itens);
+          const _catR = _catPrincipalCompra(_grpR, modelo.categoria || 'PEDIDOS');
           novas.forEach((p, k) => contasPagar.push({
             numero: nfTxt || '', fornecedor: forn,
             descricao: numPed ? descricaoPedidoCompra(numPed, colecoes, k, novas.length) : ('Compra' + (colecoes ? ' — ' + colecoes : '') + (novas.length > 1 ? ` (parc. ${k + 1}/${novas.length})` : '')),
-            categoria: modelo.categoria || 'PEDIDOS', observacao: modelo.observacao || ('🛒 Pedido de compra (' + itens.length + ' itens)'),
-            empresa: modelo.empresa || '', rateio: [], vencimento: p.venc, dataPag: null, valor: p.valor, situacao: 'Em Aberto', pago: false, _compraPedidoId: pedidoId
+            categoria: _catR || modelo.categoria || 'PEDIDOS', observacao: modelo.observacao || ('🛒 Pedido de compra (' + itens.length + ' itens)'),
+            empresa: modelo.empresa || '', rateio: _rateioParcelaCompra(_grpR, _totR, p.valor), vencimento: p.venc, dataPag: null, valor: p.valor, situacao: 'Em Aberto', pago: false, _compraPedidoId: pedidoId
           }));
           itens.forEach(c => { c.condicaoId = ''; c.dataFatur = dfISO; });
           reparcelou = true;
@@ -17480,6 +17496,82 @@ function aprovarComprasSel() {
 }
 // PEDIDO: agrupa os itens APROVADOS de um fornecedor, aplica a condição de pagamento a partir da
 // Data de Faturamento e gera as PARCELAS (em aberto) no Contas a Pagar (origem=Compras → previstas no Fluxo).
+// ── RATEIO do pedido de compra (empresa + categoria + coleção/PL, proporcional ao VALOR dos itens) ──────────
+// Montado dos ITENS do pedido. Usado ao GERAR / CONFERIR / REPARCELAR e no backfill retroativo. Mesmo rateio
+// proporcional em cada parcela; centavos na última linha. Coleção/PL única (1 grupo) → rateio [] (não precisa).
+function _colecaoDaCompra(it) {
+  // codColPL resolve pro nome oficial da coleção PL; senão o texto da coleção. rateioPL (multi "não distribui") = o texto.
+  if (it && it.codColPL && typeof _colPLporCodigo === 'function') { const e = _colPLporCodigo(it.codColPL); if (e && e.nome) return e.nome; }
+  return (it && (it.colecao || '').trim()) || '';
+}
+function _gruposRateioCompra(itens) {
+  const idx = {}, grupos = [];
+  (itens || []).forEach(it => {
+    const v = +totalCompra(it) || 0; if (v <= 0.005) return;
+    const emp = (it.empresa || '').trim(), cat = (it.categoria || '').trim(), col = _colecaoDaCompra(it);
+    const k = emp + '§' + cat + '§' + col;
+    if (!(k in idx)) { idx[k] = grupos.length; grupos.push({ empresa: emp, categoria: cat, colecao: col, valor: 0 }); }
+    grupos[idx[k]].valor = +(grupos[idx[k]].valor + v).toFixed(2);
+  });
+  const total = +grupos.reduce((s, g) => s + g.valor, 0).toFixed(2);
+  return { grupos, total };
+}
+// Categoria PRINCIPAL da conta = a de MAIOR VALOR (não a mais frequente). Fallback = fb.
+function _catPrincipalCompra(grupos, fb) {
+  const porCat = {}; (grupos || []).forEach(g => { if (g.categoria) porCat[g.categoria] = (porCat[g.categoria] || 0) + g.valor; });
+  const cats = Object.keys(porCat); if (!cats.length) return fb || '';
+  return cats.sort((a, b) => porCat[b] - porCat[a])[0];
+}
+// Rateio de UMA parcela: distribui valorParcela pelos grupos (proporcional ao valor dos itens); centavos na ÚLTIMA
+// linha. [] quando só há 1 grupo (categoria/coleção única). Cada entrada = {empresa, grupo, categoria, colecao, valor}.
+function _rateioParcelaCompra(grupos, totalItens, valorParcela) {
+  if (!grupos || grupos.length <= 1 || !(totalItens > 0.005)) return [];
+  const vp = +(+valorParcela || 0).toFixed(2); if (!(vp > 0.005)) return [];
+  const out = []; let acc = 0;
+  grupos.forEach((g, i) => {
+    let v = (i === grupos.length - 1) ? +(vp - acc).toFixed(2) : +(vp * g.valor / totalItens).toFixed(2);
+    if (i < grupos.length - 1) acc += v;
+    out.push({ empresa: g.empresa, grupo: (typeof grupoDespesa === 'function' ? grupoDespesa(g.categoria) : '') || '', categoria: g.categoria, colecao: g.colecao, valor: v });
+  });
+  return out;
+}
+// RETROATIVO: contas de compra (_compraPedidoId) SEM rateio, em MÊS ABERTO, ganham o rateio montado dos itens.
+// NÃO toca nas que já têm rateio (ex.: as feitas à mão). aplicar=false só devolve a prévia (p/ mostrar antes de gravar).
+function _backfillRateioCompras(aplicar) {
+  const porPed = {}; (compras || []).forEach(it => { if (it && it._pedidoId) (porPed[it._pedidoId] = porPed[it._pedidoId] || []).push(it); });
+  const prev = [];
+  (contasPagar || []).forEach(c => {
+    if (!c || !c._compraPedidoId) return;
+    if (Array.isArray(c.rateio) && c.rateio.length) return;                 // já tem rateio → não mexe
+    const mk = _ymDia(c.dataPag || c.vencimento);
+    if (!mk || mesesFechados.includes(mk)) return;                          // só mês ABERTO
+    const itens = porPed[c._compraPedidoId]; if (!itens || !itens.length) return;
+    const { grupos, total } = _gruposRateioCompra(itens);
+    if (grupos.length <= 1) return;                                         // categoria/coleção única → não precisa
+    const rat = _rateioParcelaCompra(grupos, total, c.valor); if (!rat.length) return;
+    prev.push({ c, rateio: rat, numPed: (itens[0] && itens[0]._pedidoNum) || '', forn: c.fornecedor || '', venc: mk, valor: +c.valor || 0, grupos: grupos.length });
+    if (aplicar) c.rateio = rat;
+  });
+  return prev;
+}
+// Botão (admin): mostra a lista, faz BACKUP, aplica o rateio retroativo e pede Atualizar Power BI.
+async function rateioRetroativoCompras() {
+  if (!currentUser || !currentUser.admin) { alert('Só administrador.'); return; }
+  const prev = _backfillRateioCompras(false);
+  if (!prev.length) { alert('Nada a fazer: todas as contas de compra de meses abertos já têm rateio (ou são de categoria/coleção única).'); return; }
+  const tot = prev.reduce((s, p) => s + p.valor, 0);
+  const porPed = {}; prev.forEach(p => { const k = p.numPed || p.forn; porPed[k] = (porPed[k] || 0) + 1; });
+  const resumo = Object.entries(porPed).slice(0, 25).map(([k, n]) => `• #${k}: ${n} parcela(s)`).join('\n');
+  if (!confirm(`Montar o rateio RETROATIVO de ${prev.length} parcela(s) de compra (sem rateio, mês aberto), total ${fmtVal(tot)}:\n\n${resumo}${Object.keys(porPed).length > 25 ? '\n…' : ''}\n\nFaço um BACKUP antes e NÃO mexo nas que já têm rateio. Aplicar?`)) return;
+  const ts = new Date().toISOString().replace(/[:.]/g, '').slice(0, 15);
+  try { await saveData('privado.bkp_contaspagar_' + ts + '_rateioRetro', contasPagar); } catch (e) { if (!confirm('Não consegui gravar o backup na nuvem. Aplicar mesmo assim? (recomendo cancelar e tentar de novo)')) return; }
+  _backfillRateioCompras(true);
+  const okg = await saveData('contasPagar', contasPagar);
+  if (okg === false) { alert('⚠ Não gravei (trava de concorrência/mês fechado). Dê F5 e tente de novo.'); return; }
+  try { if (typeof _syncPowerBI === 'function') _syncPowerBI(); } catch (e) {}
+  renderCompras();
+  alert(`✓ Rateio montado em ${prev.length} parcela(s) (total ${fmtVal(tot)}). Backup salvo. Rode "☁ Power BI" + F5 pra ver no Fluxo/Financeiro.`);
+}
 function gerarPedidoCompra(fornecedor, i) {
   const itens = compras.filter(c => c.fornecedor === fornecedor && (c.status || '') === 'aprovado');
   if (!itens.length) { alert('Nenhum item aprovado de "' + fornecedor + '".'); return; }
@@ -17501,8 +17593,6 @@ function gerarPedidoCompra(fornecedor, i) {
     condNomeTxt = cond.nome;
   }
   const fc = fornecedoresCompras.find(x => x.nome === fornecedor) || {};
-  const catCount = {}; itens.forEach(c => { const k = c.categoria || fc.categoria || ''; if (k) catCount[k] = (catCount[k] || 0) + 1; });
-  const categoria = Object.keys(catCount).sort((a, b) => catCount[b] - catCount[a])[0] || fc.categoria || 'PEDIDOS';
   let empresa = (itens.find(c => c.empresa) || {}).empresa || fc.empresa || '';
   // Sem empresa definida? Pergunta antes de gerar (as parcelas precisam dela no Contas a Pagar).
   if (!empresa) {
@@ -17510,6 +17600,9 @@ function gerarPedidoCompra(fornecedor, i) {
     if (!empresa) { alert('Pedido cancelado — informe a empresa (dá pra preencher também na coluna Empresa da tabela).'); return; }
   }
   itens.forEach(c => { if (!c.empresa) c.empresa = empresa; });
+  // RATEIO montado dos itens (empresa+categoria+coleção, proporcional ao valor); categoria principal = maior valor.
+  const { grupos: _grpR, total: _totR } = _gruposRateioCompra(itens);
+  const categoria = _catPrincipalCompra(_grpR, fc.categoria || 'PEDIDOS');
   const colecoes = [...new Set(itens.map(c => c.colecao).filter(Boolean))].join(', ');
   // Número do pedido (sequencial automático, editável) + observação livre
   const numPed = String(prompt('Número do pedido (deixe o sugerido ou digite o seu):' + (prop && prop._propNum ? '\n(Proposta do fornecedor: #' + prop._propNum + ' — fica guardada como referência)' : ''), String(proxNumPedidoCompra())) || '').trim();
@@ -17521,7 +17614,8 @@ function gerarPedidoCompra(fornecedor, i) {
   parcelas.forEach((p, k) => {
     contasPagar.push({
       numero: '', fornecedor, descricao: descricaoPedidoCompra(numPed, colecoes, k, parcelas.length),
-      categoria, observacao: obsPedidoCompra(numPed, itens.length, colecoes, obsPed), empresa, rateio: [],
+      categoria, observacao: obsPedidoCompra(numPed, itens.length, colecoes, obsPed), empresa,
+      rateio: _rateioParcelaCompra(_grpR, _totR, p.valor),
       vencimento: p.venc, dataPag: null, valor: p.valor, situacao: 'Em Aberto', pago: false, _compraPedidoId: pedidoId
     });
   });
