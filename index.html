@@ -571,7 +571,7 @@ async function _sbToken() {
 const EMPRESA_ID = 'rokbox_financeiro';
 
 // Versão visível no topo (ajuda a confirmar se o navegador pegou a última publicação)
-const APP_VERSION = 'v833/10-886';
+const APP_VERSION = 'v834/10-887';
 
 // ── AVISO DE VERSÃO NOVA + trava de salvar em ABA VELHA ───────────────────────────────────────
 // Se o site publicado estiver com versão MAIS NOVA que esta aba, mostra uma faixa "clique p/ atualizar"
@@ -6159,6 +6159,11 @@ async function _syncPowerBI() {
   (() => {
     _faltaCache = {};
     const _pidx = {}; pedidos.forEach(p => { _pidx[String(p.id)] = p; });
+    // Juros/taxa do boleto (juros por prazo): as PARCELAS já embutem a taxa, mas _faltaPedido usa ped.valor (SEM taxa).
+    // Sem somar a taxa aqui, a diferença (taxa) virava "pago" fantasma e abatia da parcela EM ABERTO — ex.: #40669 P3
+    // saía 581,24 em vez de 643,58. O que o cliente deve = ped.valor + juros; os pagos já consumiram a sua fatia de juros.
+    const _jurosBol = {};
+    try { getBoletosPorPedido().forEach(bp => { const ps = getParcelas(bp); const j = +(ps.reduce((s, p) => s + (+p.valor || 0), 0) - (+bp.valorTotal || 0)).toFixed(2); if (j > 0.005) _jurosBol[String(bp.pedido)] = j; }); } catch (e) {}
     const grupos = {};
     crFlat.forEach(r => {
       r.atraso_real = 0;
@@ -6175,9 +6180,10 @@ async function _syncPowerBI() {
     Object.keys(grupos).forEach(pid => {
       const rows = grupos[pid].slice().sort((a, b) => String(a.vencimento || '').localeCompare(String(b.vencimento || '')));
       const soma = rows.reduce((s, r) => s + (+r.valor_bruto || 0), 0);
-      const falta = Math.max(0, _faltaPedido(_pidx[pid]));
+      const falta = Math.max(0, +(_faltaPedido(_pidx[pid]) + (_jurosBol[pid] || 0)).toFixed(2));
       if (falta <= TOL_RECEB) return; // pedido QUITADO na tela de Recebimentos (dentro da tolerância) → nada em aberto
       let pago = Math.max(0, +(soma - falta).toFixed(2)); // já pago (abate as mais antigas)
+      if (pago <= TOL_RECEB) pago = 0; // resíduo de arredondamento (ex.: parcela 643,58 × baixa 643,59) NÃO abate a parcela em aberto — ela sai com o valor da tela
       rows.forEach(r => { const vb = +r.valor_bruto || 0; const ab = Math.min(vb, pago); pago = +(pago - ab).toFixed(2); r.atraso_real = +(vb - ab).toFixed(2); });
     });
   })();
