@@ -571,7 +571,7 @@ async function _sbToken() {
 const EMPRESA_ID = 'rokbox_financeiro';
 
 // Versão visível no topo (ajuda a confirmar se o navegador pegou a última publicação)
-const APP_VERSION = 'v831/10-884';
+const APP_VERSION = 'v832/10-885';
 
 // ── AVISO DE VERSÃO NOVA + trava de salvar em ABA VELHA ───────────────────────────────────────
 // Se o site publicado estiver com versão MAIS NOVA que esta aba, mostra uma faixa "clique p/ atualizar"
@@ -17798,10 +17798,16 @@ function _parseRelatorioLiquidos(linhas) {
   const empM = linhas.find(l => /^empresa\s*:/i.test(l)) || '';
   const empresa = empM.replace(/^empresa\s*:/i, '').split(/p[áa]gina/i)[0].trim();
   const emps = [];
+  // Cabeçalhos/rodapés e as linhas de seção ("Empregados", "Contribuintes") NÃO são funcionário.
+  const _ehCab = l => /^(empregados?\b|contribuintes?\b|estagi|aprendiz|c[óo]digo\b|empresa\s*:|cnpj|compet|c[áa]lculo|rela[çc][ãa]o|total\b|s[ãa]o\s+paulo|respons|sistema licen|p[áa]gina|emiss|horas\b)/i.test(l);
   linhas.forEach(l => {
-    // '45 ANA JULIA PALOCO PORFIRIO 537.961.758-13 2.361,12'
-    const m = l.match(/^(\d{1,5})\s+(.+?)\s+(\d{3}\.\d{3}\.\d{3}-\d{2})\s+([\d.]+,\d{2})$/);
-    if (m) emps.push({ codigo: m[1], nome: m[2].trim(), cpf: m[3], liquido: _numBling(m[4]) });
+    if (_ehCab(l)) return;
+    // Formato A (com CPF): '45 ANA JULIA PALOCO PORFIRIO 537.961.758-13 2.361,12'
+    let m = l.match(/^(\d{1,5})\s+(.+?)\s+(\d{3}\.\d{3}\.\d{3}-\d{2})\s+([\d.]+,\d{2})$/);
+    if (m) { emps.push({ codigo: m[1], nome: m[2].trim(), cpf: m[3], liquido: _numBling(m[4]) }); return; }
+    // Formato B (SEM CPF — layout novo do contador): '45 ANA JULIA PALOCO PORFIRIO 3.046,21'
+    m = l.match(/^(\d{1,5})\s+([A-Za-zÀ-ÿ][^\d]*?[A-Za-zÀ-ÿ.])\s+([\d.]+,\d{2})$/);
+    if (m && !/:/.test(m[2])) { emps.push({ codigo: m[1], nome: m[2].trim(), cpf: '', liquido: _numBling(m[3]) }); return; }
   });
   if (!emps.length) return null;
   const totM = (linhas.find(l => /total da empresa/i.test(l)) || '').match(/([\d.]+,\d{2})\s*$/);
