@@ -571,7 +571,7 @@ async function _sbToken() {
 const EMPRESA_ID = 'rokbox_financeiro';
 
 // Versão visível no topo (ajuda a confirmar se o navegador pegou a última publicação)
-const APP_VERSION = 'v834/10-887';
+const APP_VERSION = 'v835/10-888';
 
 // ── AVISO DE VERSÃO NOVA + trava de salvar em ABA VELHA ───────────────────────────────────────
 // Se o site publicado estiver com versão MAIS NOVA que esta aba, mostra uma faixa "clique p/ atualizar"
@@ -5839,12 +5839,17 @@ function dadosRecebimentoLinha(l) {
 // Bancária usa a data do crédito; então o Contas a Receber tem que usar a MESMA data pra bater por dia.
 // refStr = número do pedido (boleto do sistema) OU 'AV:idx' (boleto avulso). Se não estiver conciliado,
 // devolve a própria data da baixa (dataPag), sem mudar nada (aditivo).
-function _dataBancoBoleto(refStr, dataPag, valParc) {
+function _dataBancoBoleto(refStr, dataPag, valParc, siblingVals) {
   if (!refStr) return dataPag;
   const alvo = String(refStr);
   const dp = dataPag ? +new Date(dataPag) : null;
   const vP = (valParc != null && isFinite(+valParc)) ? +valParc : null; // valor DESTA parcela (pra não puxar a parcela errada)
   const TOL = 0.10;
+  // Duas parcelas do MESMO pedido com valores quase iguais (ex.: #40741 1.468,30 e 1.468,29) cabiam as duas
+  // na TOL do mesmo crédito. Um crédito pertence à parcela cujo valor ele casa MAIS de perto: se um IRMÃO bate
+  // mais perto (diferença estritamente menor), este crédito não é desta parcela — pula (vínculo um-pra-um).
+  const _irmaos = (vP != null && Array.isArray(siblingVals)) ? siblingVals.filter(s => s != null && isFinite(+s)).map(s => +s) : null;
+  const _ehDoIrmao = (cv) => _irmaos && _irmaos.some(s => Math.abs(cv - s) < Math.abs(cv - vP) - 1e-9);
   const cand = [];
   // Número(s) do pedido pra casar no repasse: se for avulso ('AV:idx'), usa o pedido de origem do avulso.
   const nums = [];
@@ -5861,7 +5866,9 @@ function _dataBancoBoleto(refStr, dataPag, valParc) {
     if (!m) continue;
     const t = extratoBancario.find(x => x.id === extId);
     if (!t || !t.data) continue;
-    if (vP != null && Math.abs(Math.abs(t.valor || 0) - vP) > TOL) continue;
+    const _cv = Math.abs(t.valor || 0);
+    if (vP != null && Math.abs(_cv - vP) > TOL) continue;
+    if (_ehDoIrmao(_cv)) continue;                           // crédito casa mais de perto com uma parcela irmã
     cand.push(+new Date(t.data));
   }
   // 2) REPASSE/LOTE (ex.: "BOLETOS RECEBIDOS" do Itaú, que junta vários boletos num crédito só, igual operadora):
@@ -5872,7 +5879,9 @@ function _dataBancoBoleto(refStr, dataPag, valParc) {
     recebimentosConsolidado.forEach(r => {
       const rped = String(r.nped || '').split(',').map(s => s.trim());
       if (!nums.some(n => rped.includes(n))) return;
-      if (vP != null) { const rv = Math.abs(r.bruto != null ? r.bruto : (r.liq || 0)); if (Math.abs(rv - vP) > TOL) return; }
+      const rv = Math.abs(r.bruto != null ? r.bruto : (r.liq || 0));
+      if (vP != null && Math.abs(rv - vP) > TOL) return;
+      if (_ehDoIrmao(rv)) return;                            // repasse casa mais de perto com uma parcela irmã
       const bd = dataRepasseBanco(r);
       if (bd) cand.push(+new Date(bd));
     });
@@ -5896,10 +5905,10 @@ function pagamentosDaLinha(l) {
     const bPed = getBoletosPorPedido().find(b => String(b.pedido) === pedId);
     // Se a LINHA é de uma parcela específica (l.f.key), só conta O PAGAMENTO DELA — senão cada linha de
     // parcela somava TODAS as parcelas pagas do pedido e multiplicava (ex.: #40041 saía 3x no export).
-    if (bPed) getParcelas(bPed).forEach(p => { if (l.f && l.f.key && p.key !== l.f.key) return; const cob = boletoCobrancaStatus[p.key]; if (cob && cob.pago && cob.dataPagamento) { const v = cob.valorPago != null ? cob.valorPago : p.valor; out.push({ data: _dataBancoBoleto(pedId, cob.dataPagamento, v), valor: v, liq: v, taxa: 0, _bancoOk: !!_dataBancoBoleto(pedId, null, v) }); } });
+    if (bPed) { const _parc = getParcelas(bPed); _parc.forEach(p => { if (l.f && l.f.key && p.key !== l.f.key) return; const cob = boletoCobrancaStatus[p.key]; if (cob && cob.pago && cob.dataPagamento) { const v = cob.valorPago != null ? cob.valorPago : p.valor; const _sib = _parc.filter(q => { if (q.key === p.key) return false; const c = boletoCobrancaStatus[q.key]; return c && c.pago; }).map(q => { const c = boletoCobrancaStatus[q.key]; return (c && c.valorPago != null) ? c.valorPago : q.valor; }); out.push({ data: _dataBancoBoleto(pedId, cob.dataPagamento, v, _sib), valor: v, liq: v, taxa: 0, _bancoOk: !!_dataBancoBoleto(pedId, null, v, _sib) }); } }); }
     return out;
   }
-  recebimentosConsolidado.filter(r => r.data && String(r.nped || '').split(',').map(s => s.trim()).includes(pedId)).forEach(r => {
+  recebimentosConsolidado.filter(r => r.data && !r._excluidoDup && String(r.nped || '').split(',').map(s => s.trim()).includes(pedId)).forEach(r => {
     const valor = alocRecebGateway(r, pedId); // BRUTO alocado ao pedido
     if (Math.abs(valor) < 0.005) return;
     // Líquido e taxa proporcionais à fatia do bruto que coube a este pedido (PayPal/Braavo têm taxa; PIX/dinheiro não).
@@ -15214,10 +15223,19 @@ function abrirAjustesFechado() {
     <td style="padding:5px 8px;white-space:nowrap">${a.mes}</td><td style="padding:5px 8px">#${a.pedido}</td>
     <td style="padding:5px 8px">${a.campo}</td><td style="padding:5px 8px;font-size:12px">${a.de} → <b>${a.para}</b></td>
     <td style="padding:5px 8px;white-space:nowrap">${a.status === 'ciente' ? '<span style="color:var(--muted)">✓ ciente</span>' : `<button class="btn ghost sm" onclick="ajusteCiente(${i})" title="Só registra, para de avisar">✓ ciente</button> <button class="btn ghost sm" onclick="reabrirVendas('${a.mes}')" title="Reabrir as vendas desse mês (admin)">↺ reabrir</button> <button class="btn ghost sm" onclick="ajusteLancar(${i})" title="Tratar como ajuste no mês ABERTO atual (CR/CP)">➡ lançar no mês aberto</button>`}</td></tr>`).join('');
+  // Ajustes MANUAIS de meses fechados (log de auditoria financeira, não vem do Bling e o sync não apaga).
+  const manuais = (ajustesMesFechadoManual || []);
+  const esc = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const linhasM = manuais.map(a => `<tr style="border-bottom:1px solid var(--border)">
+    <td style="padding:5px 8px;white-space:nowrap">${esc(a.mes)}</td>
+    <td style="padding:5px 8px;font-size:12px">${esc(a.motivo || a.tipo || '')}${a.detalhe ? `<div style="color:var(--muted)">${esc(a.detalhe)}</div>` : ''}${Array.isArray(a.itens) && a.itens.length ? `<div style="color:var(--muted);font-size:11px">${a.itens.map(it => esc(typeof it === 'string' ? it : (it.pedido ? '#' + it.pedido + ' ' + (it.valor != null ? it.valor : '') : JSON.stringify(it)))).join(' · ')}</div>` : ''}</td>
+    <td style="padding:5px 8px;white-space:nowrap;color:var(--muted);font-size:11px">${a.ts ? new Date(a.ts).toLocaleDateString('pt-BR') : ''}</td></tr>`).join('');
   ov.innerHTML = `<div style="background:var(--bg,#0f1419);border:1px solid var(--border);border-radius:14px;max-width:760px;width:100%;padding:18px 20px;color:var(--text)">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><h3 style="margin:0">🔒 Ajustes de meses fechados</h3><button onclick="(document.getElementById('ajfech-modal')||{}).remove&&document.getElementById('ajfech-modal').remove()" class="btn ghost sm">✕</button></div>
     <div style="font-size:12px;color:var(--muted);margin-bottom:8px">O Bling mudou estes pedidos DEPOIS de você fechar as vendas do mês. A foto NÃO muda. Escolha, por item: ciente (só registra), reabrir o mês, ou lançar o ajuste no mês aberto.</div>
-    ${itens.length ? `<div style="overflow:auto;max-height:60vh"><table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr style="text-align:left;color:var(--muted)"><th style="padding:5px 8px">Mês</th><th style="padding:5px 8px">Pedido</th><th style="padding:5px 8px">Campo</th><th style="padding:5px 8px">Antes → Depois</th><th style="padding:5px 8px">Ação</th></tr></thead><tbody>${linhas}</tbody></table></div>` : '<div style="color:var(--muted)">Nada pendente. 🎉</div>'}
+    ${itens.length ? `<div style="overflow:auto;max-height:60vh"><table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr style="text-align:left;color:var(--muted)"><th style="padding:5px 8px">Mês</th><th style="padding:5px 8px">Pedido</th><th style="padding:5px 8px">Campo</th><th style="padding:5px 8px">Antes → Depois</th><th style="padding:5px 8px">Ação</th></tr></thead><tbody>${linhas}</tbody></table></div>` : '<div style="color:var(--muted)">Nada pendente do Bling. 🎉</div>'}
+    ${manuais.length ? `<div style="margin-top:14px;font-size:12px;color:var(--muted)">Ajustes manuais registrados (a foto do mês NÃO muda, é só um lembrete para quando o mês for conferido):</div>
+    <div style="overflow:auto;max-height:40vh;margin-top:4px"><table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr style="text-align:left;color:var(--muted)"><th style="padding:5px 8px">Mês</th><th style="padding:5px 8px">O quê</th><th style="padding:5px 8px">Quando</th></tr></thead><tbody>${linhasM}</tbody></table></div>` : ''}
   </div>`;
 }
 function ajusteCiente(i) { if (!ajustesMesFechado[i]) return; ajustesMesFechado[i].status = 'ciente'; saveData('ajustesMesFechado', ajustesMesFechado); abrirAjustesFechado(); }

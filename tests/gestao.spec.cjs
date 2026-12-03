@@ -205,10 +205,14 @@ test('Contas a Receber "uma conta só": tela = export = Power BI, sem duplicar p
   expect(r.rendAvul).toBeGreaterThan(0);
   expect(r.rendAvul).toBeLessThan(10);
   expect(r.resgJunSet).toBe(0); // fotos jun–set não mudam
-  // RECEITA SEPARADA (visão Liquidação) out/26: Clientes 263.251,05 · Rendimentos 2,30 · Total 287.102,83
-  expect(r._n.cli).toBe(263251.05);
+  // RECEITA SEPARADA (visão Liquidação) out/26: Clientes 260.751,20 · Rendimentos 2,30 · Total 284.602,98
+  // (03/12) Era 263.251,05: tinha o BUG de parcela irmã — #40072-P3 (1.803,49) e #40407-P3 (696,36) roubavam o
+  // crédito de outubro da parcela irmã (valores quase iguais, dentro da TOL 0,10) e caíam em outubro, quando na
+  // verdade foram pagas em 04/11 e 03/11 (novembro). Com o vínculo um-pra-um (_dataBancoBoleto + siblingVals), cada
+  // crédito fica com a parcela que ele casa MAIS de perto, então as duas P3 saem de outubro (−2.499,85).
+  expect(r._n.cli).toBe(260751.20);
   expect(r._n.rend).toBe(2.30);
-  expect(r._n.tot).toBe(287102.83); // clientes + rendimentos + resgates
+  expect(r._n.tot).toBe(284602.98); // clientes + rendimentos + resgates
   // "Entrou no banco" (CAIXA) = MESMO número do Painel RK/Fechamento
   expect(r._n.entrou).toBe(281998.02);
   expect(r.cLiq.entrou.sub).toContain('23.849,48'); // vendas 258.148,54 + resgates 23.849,48
@@ -229,7 +233,7 @@ test('Contas a Receber "uma conta só": tela = export = Power BI, sem duplicar p
   expect(r.casos.p40312).toBe(632.32);
   expect(r.casos.p40110).toBe(119.95);
   expect(r.casos.p40352).toBe(2158.01); // entrada PIX de 2.111,23 fica em julho
-  expect(r.recCli).toBe(263251.05);
+  expect(r.recCli).toBe(260751.20);
   expect(errors, 'console sem erros: ' + errors.join(' | ')).toEqual([]);
 });
 
