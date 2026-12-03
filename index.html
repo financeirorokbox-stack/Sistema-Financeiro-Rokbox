@@ -571,7 +571,7 @@ async function _sbToken() {
 const EMPRESA_ID = 'rokbox_financeiro';
 
 // Versão visível no topo (ajuda a confirmar se o navegador pegou a última publicação)
-const APP_VERSION = 'v832/10-885';
+const APP_VERSION = 'v833/10-886';
 
 // ── AVISO DE VERSÃO NOVA + trava de salvar em ABA VELHA ───────────────────────────────────────
 // Se o site publicado estiver com versão MAIS NOVA que esta aba, mostra uma faixa "clique p/ atualizar"
@@ -6225,7 +6225,11 @@ async function _syncPowerBI() {
   // ── CONGELAMENTO: mês fechado vem da PLANILHA oficial da Elaine (crFechado/cpFechado), não do recálculo. ──
   // Tira as linhas REALIZADAS (com data de liquidação) dos meses congelados e põe as linhas oficiais no lugar.
   // Mês aberto e linhas em aberto (sem data de liquidação) seguem vivas. Assim o Power BI não drifa no passado.
-  const _mesCR = Object.keys(crFechado || {});
+  // Só os meses REALMENTE fechados (em mesesFechados) congelam pela foto. Um mês REABERTO (ex.: novembro,
+  // fora de mesesFechados) pode ter foto guardada de quando foi fechado — mas NÃO pode congelar: senão a foto
+  // velha apaga a linha computada (parcela 30/11 em aberto virava "fantasma" e sumia) e injeta linhas antigas
+  // (ex.: #40669 saía com P1 em dobro e sem a 30/11). Mesma regra do _mesCongeladoCR (só mesesFechados).
+  const _mesCR = Object.keys(crFechado || {}).filter(m => mesesFechados.includes(m));
   if (_mesCR.length) {
     // Pedidos presentes em cada planilha oficial (a oficial é a VERDADE do mês fechado). Normaliza "357.0"→"357".
     const _normPed = p => String(p == null ? '' : p).replace(/\.0+$/, '').trim();
@@ -6242,7 +6246,7 @@ async function _syncPowerBI() {
     });
     _mesCR.forEach(m => (crFechado[m] || []).forEach(r => crFlat.push(r)));
   }
-  const _mesCP = Object.keys(cpFechado || {});
+  const _mesCP = Object.keys(cpFechado || {}).filter(m => mesesFechados.includes(m)); // mês reaberto não congela (ver _mesCR)
   if (_mesCP.length) {
     cpFlat = cpFlat.filter(r => !(r.data_liquidacao && _mesCP.includes(String(r.data_liquidacao).slice(0, 7))));
     _mesCP.forEach(m => (cpFechado[m] || []).forEach(r => cpFlat.push(r)));
