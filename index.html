@@ -571,7 +571,7 @@ async function _sbToken() {
 const EMPRESA_ID = 'rokbox_financeiro';
 
 // Versão visível no topo (ajuda a confirmar se o navegador pegou a última publicação)
-const APP_VERSION = 'v835/10-888';
+const APP_VERSION = 'v836/10-889';
 
 // ── AVISO DE VERSÃO NOVA + trava de salvar em ABA VELHA ───────────────────────────────────────
 // Se o site publicado estiver com versão MAIS NOVA que esta aba, mostra uma faixa "clique p/ atualizar"
@@ -1012,6 +1012,12 @@ async function saveData(key, data, opts) {
     _setPendenteLocal(key, writeStr); // sobrevive ao F5
     _salvarPendentes();
     console.warn('⚠ Supabase saveData FALHOU 3x (ficou pendente):', key, ultimoErro);
+    // 409 / conflito de id no banco: aviso EXPLÍCITO na tela, não deixa passar calado (além da faixa vermelha).
+    // Foi o que escondeu a foto do Balancete de novembro: o id da linha estava fora do padrão e o POST batia na
+    // UNIQUE (device_id, chave). Robô (headless) nunca alerta.
+    if (!_ehRoboVer() && /\b409\b|duplicate key|conflict|constraint/i.test(ultimoErro || '')) {
+      _avisoConc(`"${key}" NÃO foi salvo: conflito no banco (409). Sua alteração ficou PENDENTE (faixa vermelha no topo → "Tentar salvar agora"). Se continuar depois de um F5, me chame: pode ser o id da linha fora do padrão. Detalhe: ${ultimoErro}`);
+    }
   }
   try { _atualizarAvisoSync(); } catch (e) {}
   if (avisoMsg) _avisoConc(avisoMsg);
@@ -6465,9 +6471,13 @@ async function _congelarBalanceteMes(mes) {
     if (cur) cur.valor = +(cur.valor + (+x.valor || 0)).toFixed(2);
     else ag.set(k, { mes, emp: x.emp, tipo: x.tipo, grupo: x.grupo, sub: x.sub, col: x.col || '(sem coleção)', valor: +(+x.valor || 0).toFixed(2) });
   });
-  balanceteFechado[mes] = [...ag.values()];
-  try { await saveData('balanceteFechado', balanceteFechado); } catch (e) {}
-  return (balanceteFechado[mes] || []).length;
+  const linhas = [...ag.values()];
+  // Grava a FOTO sem ENGOLIR a falha: só "commita" na memória se o banco confirmou. Antes, um try{}catch(e){} vazio
+  // escondia o erro e o fechamento seguia achando que gravou (foi o que deixou novembro sem a foto do Balancete).
+  const _merged = Object.assign({}, balanceteFechado, { [mes]: linhas });
+  const okSave = await saveData('balanceteFechado', _merged);
+  if (okSave) balanceteFechado = _merged;
+  return { n: linhas.length, ok: !!okSave };
 }
 // Exporta os PEDIDOS (Vendas) do filtro atual — 1 linha por pedido, JÁ com as correções feitas na tela
 // (loja/vendedor). Não reproduz as linhas de produto da planilha original (o sistema consolida por pedido).
@@ -15095,13 +15105,22 @@ async function fecharMes(mk) {
     + `\n\nAo fechar, travo tudo do mês. Nada mais muda nem é excluído. Você pode reabrir depois (admin).`
     + (aviso ? '\n\nFechar MESMO ASSIM?' : '');
   if (!confirm(msg)) return;
+  // FOTO OFICIAL: grava CR, CP e Balancete do mês ANTES de travar. Se QUALQUER uma não gravar no banco, ABORTA e
+  // NÃO fecha o mês — foi exatamente o incidente de novembro (o mês fechou com a foto do Balancete sem gravar, em
+  // silêncio). Reversível: nada é travado, o mês continua ABERTO, é só dar F5 e fechar de novo.
   crFechado[mk] = fotoCR; cpFechado[mk] = fotoCP;
-  await saveData('crFechado', crFechado);
-  await saveData('cpFechado', cpFechado);
+  const _okCR = await saveData('crFechado', crFechado);
+  const _okCP = await saveData('cpFechado', cpFechado);
   // Congela TAMBÉM a foto do Balancete do mês (cálculo ao vivo COM o gross-up de estorno DESTE mês), pra o Painel/Balancete
   // ficar imune a recálculo igual ao CR/CP. Reversível: ao reabrir o mês a foto é ignorada (recalcula ao vivo); basta
   // apagar balanceteFechado[mk] pra descartá-la. A foto de outubro (feita à mão) e jun–set não são tocadas.
-  let _nBal = 0; try { _nBal = await _congelarBalanceteMes(mk); } catch (e) { console.warn('congelar Balancete falhou:', e && e.message); }
+  let _bal = { n: 0, ok: false };
+  try { _bal = await _congelarBalanceteMes(mk); } catch (e) { _bal = { n: 0, ok: false, erro: (e && e.message) || String(e) }; }
+  if (!_okCR || !_okCP || !_bal.ok) {
+    const _quais = [!_okCR ? 'Contas a Receber' : null, !_okCP ? 'Contas a Pagar' : null, !_bal.ok ? ('Balancete' + (_bal.erro ? ' (' + _bal.erro + ')' : '')) : null].filter(Boolean).join(', ');
+    alert('❌ O mês de ' + mesLabel(mk) + ' NÃO foi fechado.\n\nA foto oficial de ' + _quais + ' não gravou no banco, então parei ANTES de travar o mês. O mês continua ABERTO e nada foi travado.\n\nVeja a faixa vermelha no topo (alteração não salva na nuvem), dê F5 e tente fechar de novo. Se continuar, me chame.');
+    return;
+  }
   // Registra QUEM fechou e QUANDO.
   const _log = (await loadData('fechamentoLog')) || {};
   _log[mk] = { por: (currentUser && (currentUser.user || currentUser.email)) || 'admin', em: new Date().toISOString() };
@@ -15112,7 +15131,7 @@ async function fecharMes(mk) {
   try { atualizarSaude(); } catch (e) {}
   if (typeof renderBanco === 'function') renderBanco();
   alert('✅ Mês de ' + mesLabel(mk) + ' fechado. Foto oficial gerada: ' + fotoCR.length + ' linha(s) no Contas a Receber e ' + fotoCP.length + ' no Contas a Pagar (só o que caiu no banco).'
-    + '\n📊 Balancete congelado: ' + _nBal + ' linha(s) (com o gross-up dos estornos).'
+    + '\n📊 Balancete congelado: ' + _bal.n + ' linha(s) (com o gross-up dos estornos).'
     + ((aLiqCR.length || aLiqCP.length) ? '\n⏳ ' + (aLiqCR.length + aLiqCP.length) + ' linha(s) "a liquidar" ficaram FORA da foto (entram no mês em que o banco confirmar).' : ''));
 }
 function reabrirMes(mk) {
