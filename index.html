@@ -571,7 +571,7 @@ async function _sbToken() {
 const EMPRESA_ID = 'rokbox_financeiro';
 
 // Versão visível no topo (ajuda a confirmar se o navegador pegou a última publicação)
-const APP_VERSION = 'v838/10-891';
+const APP_VERSION = 'v839/10-892';
 
 // ── AVISO DE VERSÃO NOVA + trava de salvar em ABA VELHA ───────────────────────────────────────
 // Se o site publicado estiver com versão MAIS NOVA que esta aba, mostra uma faixa "clique p/ atualizar"
@@ -6673,6 +6673,115 @@ function exportarConciliacaoBancaria() {
   XLSX.writeFile(wb, `Conciliacao_Bancaria_${mes}.xlsx`);
   // TRAVA (Parte 4): confirma se bate ou avisa o que falta conciliar.
   try { const _tv = _travaConciliacao(vis); alert(_tv.ok ? '✅ CR/CP bate com a Conciliação Bancária — sem divergências no período (tudo conciliado).' : `⚠ Exportei, mas ATENÇÃO: ${_tv.credNC.length} crédito(s) (${fmtVal(_tv.sCred)}) e ${_tv.debNC.length} débito(s) (${fmtVal(_tv.sDeb)}) NÃO conciliados no período — vão dar diferença no fechamento. Vincule na aba Extrato.`); } catch (e) {}
+}
+
+// ════════════════════════════════════════════════════════════════════
+// EXTRATO POR BANCO (planilha) — UMA aba, UMA linha por lançamento do extrato (modelo antigo da Elaine).
+// Colunas: Data | Cliente/Fornecedor | CPF/CNPJ | Categoria | Histórico | Tipo | Valor | Banco | Período | Id
+// Só o que PASSOU NO BANCO (nada de estorno netado): 1 linha = 1 lançamento, então C − D por banco = variação do saldo.
+// ════════════════════════════════════════════════════════════════════
+function _sanArq(s){ return (String(s||'').normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^\w.-]+/g,'_').replace(/^_+|_+$/g,'')) || 'x'; }
+function _periodoParaArq(lancs){
+  const ms = [...new Set(lancs.map(t => mesKeyOf(t.data)).filter(Boolean))].sort();
+  if (ms.length === 1) { const [y, m] = ms[0].split('-'); return m + '-' + y; }
+  if (ms.length > 1) { const a = ms[0].split('-'), b = ms[ms.length - 1].split('-'); return a[1] + '-' + a[0] + '_a_' + b[1] + '-' + b[0]; }
+  return new Date().toLocaleDateString('pt-BR', { month: '2-digit', year: 'numeric' }).replace('/', '-');
+}
+// Nome (e CPF/CNPJ, se houver no cadastro) de quem é o lançamento.
+function _extLinhaRotulo(t){
+  const isCred = (t.valor || 0) >= 0; let nome = '', doc = '';
+  const _docPed = p => p ? (p.cpfCnpj || p.cpf || p.cnpj || p.documento || '') : '';
+  if (isCred) {
+    const rep = repasseLinks[t.id];
+    if (rep && rep.gateway) { nome = rep.gateway; }
+    else {
+      const lk = extratoLinks[t.id];
+      if (lk && lk.pedido) {
+        const peds = String(lk.pedido).split(',').map(s => s.trim()).filter(Boolean);
+        const nomes = []; let d0 = '';
+        peds.forEach((pid, i) => {
+          if (String(pid).startsWith('AV:')) { const a = boletosAvulsos[parseInt(String(pid).slice(3), 10)]; if (a) { if (a.cliente) nomes.push(a.cliente); if (i === 0) d0 = a.cpfCnpj || a.cnpj || a.cpf || ''; } }
+          else { const p = pedidos.find(x => String(x.id) === String(pid)); if (p && p.nome) nomes.push(p.nome); if (i === 0) d0 = _docPed(p); }
+        });
+        nome = [...new Set(nomes)].join(', '); doc = d0;
+      }
+      if (!nome) { const gw = gatewayDoCredito(t); if (gw) nome = gw; }
+      if (!nome && receitaLinks[t.id]) { const ra = receitasAvulsas.find(r => r._extratoId === t.id); if (ra) nome = ra.nome || ra.descricao || ra.categoria || ''; }
+    }
+  } else {
+    const dl = debitoLinks[t.id];
+    if (dl) {
+      const its = debLinkItens(dl);
+      const fns = [...new Set(its.map(i => i.fornecedor).filter(Boolean))];
+      nome = fns.join(', ');
+      if (fns.length) { const f = fornecedoresCompras.find(x => (x.nome || '').trim().toLowerCase() === fns[0].trim().toLowerCase()); if (f) doc = f.cpf || f.cnpj || f.documento || f.cpfCnpj || ''; }
+      if (!doc) { const conta = its.length ? contasPagar.find(c => chaveContaPagar(c) === its[0].chave) : null; if (conta) doc = conta.cnpj || conta.cpf || conta.documento || conta.cpfCnpj || ''; }
+    }
+  }
+  return { nome, doc };
+}
+function _extTemVinculo(t){ return !!(repasseLinks[t.id] || (extratoLinks[t.id] && extratoLinks[t.id].pedido) || debitoLinks[t.id] || receitaLinks[t.id]); }
+// Builder PURO (sem download): 1 objeto por lançamento do extrato, já ordenado por Banco e Data. Testável no gate.
+function _extratoRows(lancs){
+  const ord = (lancs || []).slice().sort((a, b) => {
+    const ba = (a.banco || ''), bb = (b.banco || ''); if (ba !== bb) return ba.localeCompare(bb, 'pt-BR');
+    const da = a.data instanceof Date ? a.data : new Date(a.data), db = b.data instanceof Date ? b.data : new Date(b.data); return da - db;
+  });
+  return ord.map(t => {
+    const isCred = (t.valor || 0) >= 0; const { nome, doc } = _extLinhaRotulo(t);
+    return { data: t.data, nome, doc, cat: categoriaLancamento(t) || '', hist: _semEmoji(t.memo || ''), tipo: isCred ? 'C' : 'D', valor: +Math.abs(t.valor || 0).toFixed(2), banco: t.banco || '', periodo: t.data, id: String(t.id == null ? '' : t.id), _vinc: _extTemVinculo(t) };
+  });
+}
+function _exportExtratoPlanilha(lancs, bancoLabel){
+  if (!lancs || !lancs.length) { alert('Nenhum lançamento do extrato pra exportar nesse filtro.'); return; }
+  const rows = _extratoRows(lancs);
+  const _noon = d => { if (!d) return ''; const dt = d instanceof Date ? d : new Date(d); return isNaN(dt) ? '' : new Date(dt.getFullYear(), dt.getMonth(), dt.getDate(), 12, 0, 0); };
+  const _pri = d => { if (!d) return ''; const dt = d instanceof Date ? d : new Date(d); return isNaN(dt) ? '' : new Date(dt.getFullYear(), dt.getMonth(), 1, 12, 0, 0); };
+  const header = ['Data', 'Cliente/Fornecedor', 'CPF/CNPJ', 'Categoria', 'Histórico', 'Tipo', 'Valor', 'Banco', 'Período', 'Id'];
+  const aoa = [header]; const porBanco = {}; const ord = rows;
+  rows.forEach(r => {
+    aoa.push([_noon(r.data), r.nome, r.doc, r.cat, r.hist, r.tipo, r.valor, r.banco, _pri(r.periodo), r.id]);
+    const b = r.banco || '(sem banco)'; (porBanco[b] = porBanco[b] || { c: 0, d: 0 }); if (r.tipo === 'C') porBanco[b].c += r.valor; else porBanco[b].d += r.valor;
+  });
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  const range = XLSX.utils.decode_range(ws['!ref']);
+  for (let R = 1; R <= range.e.r; R++) {
+    [0, 8].forEach(C => { const cel = ws[XLSX.utils.encode_cell({ r: R, c: C })]; if (cel && cel.v instanceof Date) { cel.t = 'd'; cel.z = 'dd/mm/yyyy'; } });
+    const vc = ws[XLSX.utils.encode_cell({ r: R, c: 6 })]; if (vc) { vc.t = 'n'; vc.z = '#,##0.00'; }
+    const ic = ws[XLSX.utils.encode_cell({ r: R, c: 9 })]; if (ic) { ic.t = 's'; ic.v = String(ic.v == null ? '' : ic.v); ic.z = '@'; } // Id como TEXTO (não vira 2,2E+10)
+  }
+  ws['!autofilter'] = { ref: ws['!ref'] };
+  ws['!cols'] = [{ wch: 11 }, { wch: 30 }, { wch: 18 }, { wch: 20 }, { wch: 42 }, { wch: 5 }, { wch: 13 }, { wch: 16 }, { wch: 11 }, { wch: 14 }];
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Extrato');
+  const arq = 'Extrato_' + _sanArq(bancoLabel) + '_' + _periodoParaArq(ord) + '.xlsx';
+  XLSX.writeFile(wb, arq);
+  // Conferência (double-check): C − D por banco = variação do saldo do extrato no período.
+  const linhas = Object.entries(porBanco).sort((a, b) => a[0].localeCompare(b[0], 'pt-BR')).map(([b, x]) => `• ${b}: C ${fmtVal(x.c)} − D ${fmtVal(x.d)} = ${fmtVal(+(x.c - x.d).toFixed(2))}`);
+  const tc = Object.values(porBanco).reduce((s, x) => s + x.c, 0), td = Object.values(porBanco).reduce((s, x) => s + x.d, 0);
+  alert(`✅ Extrato exportado (${ord.length} lançamentos) — "${arq}".\n\nConferência por banco (C − D = variação do saldo):\n${linhas.join('\n')}\n\nTotais: Créditos ${fmtVal(+tc.toFixed(2))} · Débitos ${fmtVal(+td.toFixed(2))} · Líquido ${fmtVal(+(tc - td).toFixed(2))}`);
+}
+// Botão na Conciliação: respeita o banco e o período filtrados (igual ao exportarConciliacaoBancaria).
+function exportarExtratoPorBanco(){
+  const banco = bancoConcSel;
+  const bankMatch = t => (banco === '__todos' || !banco) ? true : (banco === '__sem' ? !t.banco : (t.banco || '') === banco);
+  const vis = extratoBancario.filter(t => bankMatch(t) && (!dfAtivo() || passaData(t.data)));
+  const label = (banco === '__todos' || !banco) ? 'Todos' : (banco === '__sem' ? 'SemBanco' : banco);
+  _exportExtratoPlanilha(vis, label);
+}
+// Botão na barra "Fechamento do mês": o MÊS SELECIONADO ali, TODOS os bancos, sem depender do filtro de data da tela.
+// Funciona em mês fechado (só leitura — não grava nada).
+function exportarExtratoMes(){
+  const mk = _mesFechoSel; if (!mk) { alert('Escolha o mês na barra "Fechamento do mês".'); return; }
+  const vis = extratoBancario.filter(t => mesKeyOf(t.data) === mk);
+  _exportExtratoPlanilha(vis, 'Todos');
+}
+// Rotina dos afazeres: abre a Conciliação já no botão de exportar o extrato do mês.
+function irParaExtratoMes(){
+  try { setView('financeiro'); } catch (e) {}
+  try { setSub('banco'); } catch (e) {}
+  try { renderBanco(); } catch (e) {}
+  setTimeout(() => { const b = document.getElementById('btn-extrato-mes'); if (b) { try { b.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) {} b.style.boxShadow = '0 0 0 3px #22c55e'; setTimeout(() => { b.style.boxShadow = ''; }, 2000); } }, 350);
 }
 
 // ════════════════════════════════════════════════════════════════════
@@ -14544,6 +14653,7 @@ function renderBanco() {
       acoes: `<button class="btn primary sm" onclick="cbAutoDebitos()" title="Concilia débitos que batem com exatamente uma Conta a Pagar pelo valor">⚡ Débitos automáticos</button>
         <button class="btn primary sm" onclick="cbAutoRepasses()" title="Concilia repasses PayPal/Braavo/Boleto que batem exato (acúmulo por data). Rode ao subir dados novos.">⚡ Repasses automáticos</button>
         <button class="btn ghost sm" onclick="exportarConciliacaoBancaria()" title="Exporta crédito e débito (2 abas) com as MESMAS colunas do Contas a Receber — respeita banco e período filtrados">📤 Exportar (créd/déb)</button>
+        <button class="btn ghost sm" onclick="exportarExtratoPorBanco()" title="Extrato por banco (planilha): UMA aba, UMA linha por lançamento do extrato (Data, Cliente/Fornecedor, CPF/CNPJ, Categoria, Histórico, Tipo, Valor, Banco, Período, Id). Respeita o banco e o período filtrados; com 'todos os bancos' sai tudo junto, ordenado por Banco e Data.">📄 Extrato por banco (planilha)</button>
         <button class="btn ghost sm" onclick="verificarDuplicidadeBancos()" title="Procura bancos com nome parecido e os MESMOS lançamentos sob bancos diferentes">🔍 Duplicidades</button>
         <button class="btn ghost sm" onclick="const h=_healConciliacaoLinks();renderBanco();alert(h.migrados||h.revisar?('🔧 Reparei os vínculos: '+h.migrados+' re-amarrado(s) ao lançamento certo'+(h.revisar?', '+h.revisar+' guardado(s) para revisar (NÃO apaguei nada)':'')+'.\\n\\nSe alguma conciliação tinha se perdido no re-upload do extrato, ela volta agora.'):'✓ Nenhum vínculo órfão — todos os vínculos apontam pra lançamentos que existem.')" title="Re-amarra vínculos órfãos (id do FITID muda no re-upload). Nunca apaga: o que não casar fica para revisar">🔧 Reparar vínculos</button>
         <button class="btn ghost sm" onclick="const r=_reconciliarTarifasPorData();renderBanco();var msg=r.vinculados+' tarifa(s) re-amarrada(s) ao débito do MESMO dia.';if(r.mismatches&&r.mismatches.length){msg+='\\n\\nDias que NÃO batem:\\n'+r.mismatches.map(function(m){return '• '+m.dia.split('-').reverse().join('/')+': '+m.debitos+' débito(s) x '+m.contas+' conta(s)';}).join('\\n');}if(r.sobraContas&&r.sobraContas.length){msg+='\\n\\n⚠ '+r.sobraContas.length+' conta(s) de tarifa SOBRANDO (duplicata) — cancele no Contas a Pagar.';}if(r.sobraDebitos&&r.sobraDebitos.length){msg+='\\n\\n⚠ '+r.sobraDebitos.length+' débito(s) de tarifa SEM conta — falta lançar.';}if(!r.vinculados&&!(r.mismatches||[]).length){msg='✓ Tarifas já estão casadas por data — nada a ajustar.';}alert(msg);" title="Casa cada conta de tarifa (R$1) com o débito do MESMO dia. Conserta o vínculo grudado no dia errado; mostra os dias que não batem">🎯 Re-conciliar tarifas por data</button>`,
@@ -15314,6 +15424,7 @@ function fechamentoMesHTML() {
       <strong style="font-size:13px">🗓️ Fechamento do mês:</strong>
       <select onchange="_mesFechoSel=this.value;renderBanco()">${opts}</select>
       ${status}
+      <button id="btn-extrato-mes" class="btn ghost sm" onclick="exportarExtratoMes()" title="Exporta o extrato do MÊS SELECIONADO aqui, TODOS os bancos, 1 linha por lançamento, sem depender do filtro de data da tela. Funciona em mês fechado (só leitura).">📄 Exportar extrato do mês</button>
       <span style="margin-left:auto">${btn}</span>
     </div>`;
 }
@@ -20706,6 +20817,7 @@ const AF = (function () {
     { id: 'm30', txt: 'Financeiro + boletos (fim do mês)', area: 'fin', freq: 'mensal', dia: 30 },
     { id: 'm1', txt: 'Recebimentos do mês', area: 'fin', freq: 'mensal', dia: 1 },
     { id: 'm2', txt: 'Fechamento dos bancos', area: 'fec', freq: 'mensal', dia: 2 },
+    { id: 'm2b', txt: 'Exportar extrato por banco do mês', area: 'fec', freq: 'mensal', dia: 2, acao: 'extratoMes' },
     { id: 'm3', txt: 'Fechamento do ponto', area: 'rh', freq: 'mensal', dia: 3 },
     { id: 'm4', txt: 'Folha e VT', area: 'rh', freq: 'mensal', dia: 4 }
   ] };
@@ -20753,7 +20865,7 @@ const AF = (function () {
     const ds = diasDaRotina(r).slice().sort((a, b) => a - b).map(w => DNOME[w - 1]);
     return ds.length ? ds.join(', ') : 'Semanal';
   }
-  function _cardDaRotina(r, iso) { return { instId: 'R|' + r.id + '|' + iso, txt: r.txt, area: r.area, rot: true, rotId: r.id, nativo: iso }; }
+  function _cardDaRotina(r, iso) { return { instId: 'R|' + r.id + '|' + iso, txt: r.txt, area: r.area, rot: true, rotId: r.id, nativo: iso, acao: r.acao }; }
   // instâncias de rotina (NÃO diárias) que disparam no dia útil
   function rotinasDoDia(iso) {
     if (!ehDiaUtil(iso)) return [];
@@ -21081,6 +21193,7 @@ const AF = (function () {
       + (c.mail ? '<span class="af-mail" title="veio do Gmail (marcador Afazer)">✉</span>' : '')
       + '<span class="af-t' + (podeEditar ? ' edit' : '') + '" title="' + tituloT + '"' + (podeEditar ? ' onclick="event.stopPropagation();AF.clickTexto(\'' + esc(c.instId) + '\')"' : '') + '>' + esc(txt) + (c.movidaMarca ? ' <span class="af-mv">(movida)</span>' : '') + '</span>'
       + (c.mail && c.link ? '<a class="af-mlink" href="' + esc(c.link) + '" target="_blank" rel="noopener" onclick="event.stopPropagation()">abrir</a>' : '')
+      + (c.acao === 'extratoMes' ? '<a class="af-mlink" title="abre a Conciliação já no botão de exportar o extrato do mês" style="cursor:pointer" onclick="event.stopPropagation();AF._clickAlerta(\'' + encodeURIComponent('irParaExtratoMes()') + '\')">▶ abrir</a>' : '')
       + '<span class="af-star ' + (prio ? '' : 'off') + '" title="prioridade do dia" onclick="event.stopPropagation();AF.togglePrio(\'' + esc(c.instId) + '\')">' + (prio ? '★' : '☆') + '</span>'
       + '<span class="af-adi" title="adiar" onclick="event.stopPropagation();AF.adiar(\'' + esc(c.instId) + '\')">▸</span>'
       + '</div>';
@@ -21160,7 +21273,7 @@ const AF = (function () {
 
   // ── Rotinas (cadastrar/editar/excluir) ──
   function _rank(r) { if (r.freq === 'diaria') return 0; if (r.freq === 'mensal') return 9; const ds = diasDaRotina(r); return ds.length ? Math.min.apply(null, ds) : 8; }
-  function _saveRot() { try { return saveData('rotinasAfazeres', { lista: rot.lista }); } catch (e) {} }
+  function _saveRot() { try { return saveData('rotinasAfazeres', { lista: rot.lista, _seedV: rot._seedV }); } catch (e) {} }
   function abrirRotinas() { _rotEdit = undefined; renderRotinas(); const m = document.getElementById('af-rot'); if (m) m.style.display = 'flex'; }
   function renderRotinas() {
     const body = document.getElementById('af-rot-body'); if (!body) return;
@@ -21270,7 +21383,18 @@ const AF = (function () {
     const h = hojeIso(); Object.keys(st.alertHide).forEach(k => { if (k !== h) delete st.alertHide[k]; });
     const rotRaw = (await loadData('rotinasAfazeres'));
     rot = _migraRot(rotRaw);
-    if (!rotRaw || !Array.isArray(rotRaw.lista)) { try { await saveData('rotinasAfazeres', { lista: rot.lista }); } catch (e) {} } // grava já no formato novo (lista)
+    // Migração ADITIVA (1x por versão de seed): injeta rotinas NOVAS do SEED que têm ação e ainda não existem na lista
+    // da Elaine, SEM ressuscitar o que ela apagou depois (o _seedV guarda que já rodou).
+    try {
+      const SEEDV = 2;
+      if ((rot._seedV || 0) < SEEDV) {
+        const ids = new Set((rot.lista || []).map(r => r.id));
+        SEED.lista.forEach(s => { if (s.acao && !ids.has(s.id)) rot.lista.push(JSON.parse(JSON.stringify(s))); });
+        rot._seedV = SEEDV;
+        try { await saveData('rotinasAfazeres', { lista: rot.lista, _seedV: SEEDV }); } catch (e) {}
+      }
+    } catch (e) {}
+    if (!rotRaw || !Array.isArray(rotRaw.lista)) { try { await saveData('rotinasAfazeres', { lista: rot.lista, _seedV: rot._seedV }); } catch (e) {} } // grava já no formato novo (lista)
     // Gmail (itens pro HOJE) — chave gravada pelo Apps Script
     try { st._gmail = (await loadData('afazeresGmail')) || null; _reindexGmail(); } catch (e) { st._gmail = null; }
   }
