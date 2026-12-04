@@ -322,6 +322,11 @@ const FIN_MANUTENCAO = false;
 function _mostrarManutencao(){ document.body.innerHTML = '<div style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;font-family:system-ui,Arial,sans-serif;background:#0b1220;color:#e5e7eb;padding:24px"><div style="font-size:44px;margin-bottom:12px">🔧</div><div style="font-size:22px;font-weight:800">Painel financeiro em manutenção</div><div style="font-size:15px;color:#9ca3af;margin-top:6px">volta em breve</div></div>'; document.title='Em manutenção'; }
 function _bannerManutencao(){ if(document.getElementById('manut-banner')) return; const d=document.createElement('div'); d.id='manut-banner'; d.style.cssText='position:sticky;top:0;z-index:99999;background:#f59e0b;color:#111827;text-align:center;font-weight:800;padding:8px 12px;font-family:system-ui,Arial,sans-serif'; d.textContent='🔧 Em manutenção — só admin está vendo'; document.body.insertBefore(d, document.body.firstChild); }
 const brl=n=>'R$ '+(n||0).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2});
+// Tira emoji do HTML só na hora de imprimir (o Chrome embute emoji como fonte Type 3, que trava leitor de PDF no celular).
+// NÃO altera o dado gravado nem a tela: mexe só no innerHTML do #fech-doc durante o print e restaura depois.
+function _semEmoji(s){ return String(s==null?'':s).replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE00}-\u{FE0F}\u{200D}\u{20E3}]/gu,''); }
+window.addEventListener('beforeprint', ()=>{ try{ const el=document.getElementById('fech-doc'); if(el){ el.__emojiBak=el.innerHTML; el.innerHTML=_semEmoji(el.innerHTML); } }catch(e){} });
+window.addEventListener('afterprint', ()=>{ try{ const el=document.getElementById('fech-doc'); if(el&&el.__emojiBak!=null){ el.innerHTML=el.__emojiBak; el.__emojiBak=null; } }catch(e){} });
 const AMOSTRA=new Set(['Marketing - Parceria','Retirada Funcionários','Brinde','Envio de Planos','Brinde Atacado','Marketing - Parceria At','Parceria PL','Mostruário','Troca','Troca Atacado']);
 const VENDA=new Set(['Verificado','Em separação','Atendido','Checkout parcial','Em aberto']);
 function djb2(s){let h=5381;for(let i=0;i<s.length;i++)h=((h<<5)+h+s.charCodeAt(i))>>>0;return h;}

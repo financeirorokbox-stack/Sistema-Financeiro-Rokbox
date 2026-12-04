@@ -571,7 +571,7 @@ async function _sbToken() {
 const EMPRESA_ID = 'rokbox_financeiro';
 
 // Versão visível no topo (ajuda a confirmar se o navegador pegou a última publicação)
-const APP_VERSION = 'v837/10-890';
+const APP_VERSION = 'v838/10-891';
 
 // ── AVISO DE VERSÃO NOVA + trava de salvar em ABA VELHA ───────────────────────────────────────
 // Se o site publicado estiver com versão MAIS NOVA que esta aba, mostra uma faixa "clique p/ atualizar"
@@ -799,6 +799,11 @@ function _merge3(key, ours, theirs, base) {
   return { merged, conflitos };
 }
 function _avisoConc(msg) { try { alert('⚠ Concorrência — ' + msg); } catch (e) { console.warn('[conc]', msg); } }
+// Tira emojis do texto ANTES de imprimir/gerar PDF. Emoji no print do Chrome vira fonte Type 3 (SegoeUIEmoji),
+// que TRAVA leitores de PDF no celular (o PDF "pisca e fecha"). Só limpa a saída impressa — NÃO altera dado gravado
+// (ex.: o "🛒 Pedido #..." da observação continua salvo com o emoji; some só no relatório). Remove pictogramas,
+// seletores de variação e ZWJ; não toca em acento, "−", "·", "—" nem em entidades HTML.
+function _semEmoji(s){ return String(s==null?'':s).replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE00}-\u{FE0F}\u{200D}\u{20E3}]/gu,''); }
 // ── HISTÓRICO DE ALTERAÇÕES (tabela 'historico') ──────────────────────────────────────────────
 // Toda gravação registra: quem (e-mail/papel, preenchidos pelo BANCO pelo JWT), quando, qual chave,
 // de qual tela veio, e quantos itens ANTES→DEPOIS. Tabela só de inserir (ninguém edita/apaga).
@@ -5075,7 +5080,7 @@ function exportarRelComissaoFolha() {
     <scr` + `ipt>setTimeout(function(){window.print()},350)</scr` + `ipt></body></html>`;
   const w = window.open('', '_blank');
   if (!w) { alert('Permita pop-ups (janela nova) para gerar o PDF.'); return; }
-  w.document.write(html); w.document.close();
+  w.document.write(_semEmoji(html)); w.document.close();
 }
 // Exporta a comissão (vendedores por pedido + outros) para .xlsx, p/ conferência.
 function exportarComissao() {
@@ -7369,7 +7374,7 @@ function relatorioContasPorBanco() {
   </body></html>`;
   const w = window.open('', '_blank');
   if (!w) { alert('Permita pop-ups (janelas) para abrir o relatório.'); return; }
-  w.document.write(html); w.document.close(); w.focus();
+  w.document.write(_semEmoji(html)); w.document.close(); w.focus();
 }
 // Coleção/PL de uma conta: 1) do rateio (4 níveis); 2) nome de coleção cadastrada citado na descrição/obs;
 // 3) segmento PL/WL pela categoria/descrição. Vazio se não achar.
@@ -9738,7 +9743,7 @@ function imprimirRelAtraso() {
   const html = '<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Boletos em atraso</title><style>' + _relPrintCSS() + '</style></head><body>' + _relCorpoHTML() + '<' + 'script>window.onload=function(){setTimeout(function(){window.focus();window.print();},300);};<' + '/script></body></html>';
   const w = window.open('', '_blank');
   if (!w) { alert('O navegador bloqueou a nova aba. Libere o pop-up pra gerar o PDF.'); return; }
-  w.document.open(); w.document.write(html); w.document.close();
+  w.document.open(); w.document.write(_semEmoji(html)); w.document.close();
 }
 function renderRelAtraso() {
   const box = document.getElementById('rel-atraso'); if (!box) return;
@@ -14276,7 +14281,7 @@ function relatorioConferencia() {
   </body></html>`;
   const w = window.open('', '_blank');
   if (!w) { alert('Permita pop-ups pra abrir o relatório.'); return; }
-  w.document.write(html); w.document.close(); w.focus();
+  w.document.write(_semEmoji(html)); w.document.close(); w.focus();
 }
 function conferenciaPeriodoHTML() {
   if (!dfAtivo()) return `<div style="background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:10px 14px;margin-bottom:16px;font-size:12px;color:var(--muted)">🧮 <strong>Conferência Recebido/Pago × Banco</strong> — filtre um período em <strong>⚙ Filtros → Data</strong> (ex.: mês) que eu mostro aqui se bate.</div>`;
