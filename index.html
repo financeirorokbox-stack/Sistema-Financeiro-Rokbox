@@ -571,7 +571,7 @@ async function _sbToken() {
 const EMPRESA_ID = 'rokbox_financeiro';
 
 // Versão visível no topo (ajuda a confirmar se o navegador pegou a última publicação)
-const APP_VERSION = 'v836/10-889';
+const APP_VERSION = 'v837/10-890';
 
 // ── AVISO DE VERSÃO NOVA + trava de salvar em ABA VELHA ───────────────────────────────────────
 // Se o site publicado estiver com versão MAIS NOVA que esta aba, mostra uma faixa "clique p/ atualizar"
@@ -742,7 +742,7 @@ let _permitirTruncLinks = false; // uma operação que reduz em massa de propós
 // CONCORRÊNCIA FAIL-CLOSED: nessas chaves são o núcleo financeiro. Se NÃO der pra confirmar o atualizado_em do
 // banco antes de gravar (sem baseline na sessão OU a checagem falhou), NÃO grava — evita overwrite cego de uma
 // alteração feita fora da aba. Dá o aviso pra F5. (Demais chaves seguem fail-open: offline não trava o salvar.)
-const _CONCORR_CRITICAS = new Set(['contasPagar', 'recebimentosConsolidado', 'debitoLinks', 'pedidos']);
+const _CONCORR_CRITICAS = new Set(['contasPagar', 'recebimentosConsolidado', 'debitoLinks', 'pedidos', 'boletosAvulsos', 'boletoCobrancaStatus']);
 // ── TRAVA DE MÊS FECHADO ──────────────────────────────────────────────────
 // Nenhuma rotina automática pode ALTERAR, MESCLAR ou APAGAR uma conta com vencimento OU pagamento em mês
 // FECHADO. Só ação MANUAL ("Ajuste de mês fechado"), que passa opts.ajusteMesFechado ou liga o flag abaixo.
@@ -5663,8 +5663,8 @@ function removerOrfaoReceb(np) {
   const total = alvos.reduce((s, r) => s + (r.bruto || 0), 0);
   // BLINDAGEM: não mexe em item de DIA FECHADO (crédito do extrato vinculado a essa linha em dia fechado).
   const idsVinc = Object.keys(extratoLinks).filter(id => String(extratoLinks[id].pedido).trim() === np);
-  const travado = idsVinc.some(id => { const t = extratoBancario.find(x => x.id === id); return t && diaFechado(t.data, t.banco); });
-  if (travado) { alert('🔒 Essa linha está conciliada a um crédito de DIA FECHADO e não pode ser removida.\n\nReabra o dia (admin) na Conciliação Bancária se precisar mexer.'); return; }
+  const travado = idsVinc.some(id => { const t = extratoBancario.find(x => x.id === id); return t && (diaFechado(t.data, t.banco) || (typeof _mesCongeladoCR === 'function' && _mesCongeladoCR(t.data))); });
+  if (travado) { alert('🔒 Essa linha está conciliada a um crédito de MÊS/DIA FECHADO e não pode ser removida.\n\nSe precisar mexer, use "Ajuste de mês fechado" (ou reabra o mês/dia, admin, na Conciliação Bancária).'); return; }
   if (!confirm(`Remover a linha "sem pedido cadastrado" #${np} (${fmtVal(total)})?\n\n• NÃO apaga nenhum pedido nem o dinheiro já conciliado nos pedidos certos.\n• Se estava presa a um crédito do banco, esse crédito volta a ficar disponível pra conciliar no pedido certo.\n\nÉ só pra tirar essa linha fantasma que apareceu sem pedido válido.`)) return;
   // Desfaz vínculos de extrato que apontam pra esse nped inválido (evita recriar a linha)
   let unlink = 0;
@@ -12122,7 +12122,24 @@ function linkExtrato(id) {
   syncExtratoToRecebimentos();
   renderExtrato();
 }
+// TRAVA DE MÊS FECHADO para VÍNCULOS DO EXTRATO: um lançamento de extrato em mês fechado (ou dia fechado) não pode
+// ter o vínculo desfeito/alterado pela tela (extratoLinks/repasseLinks/receitaLinks/debitoLinks, e os recebimentos
+// PIX (Extrato) que eles geram). Foi a brecha: a tela deixou DESFAZER e refazer o vínculo do PIX de 30/11 com
+// novembro FECHADO, porque estas funções só checavam diaFechado, não o MÊS fechado. Retorna true (e avisa) = BLOQUEAR.
+// A ação marcada como "Ajuste de mês fechado" (_permitirAjusteMesFechado) passa.
+function _travaVinculoExtratoFechado(extId) {
+  try {
+    if (_permitirAjusteMesFechado) return false;
+    const t = extratoBancario.find(x => String(x.id) === String(extId));
+    if (!t) return false;
+    const fechado = (typeof diaFechado === 'function' && diaFechado(t.data, t.banco)) || (typeof _mesCongeladoCR === 'function' && _mesCongeladoCR(t.data));
+    if (!fechado) return false;
+    alert('🔒 Esse lançamento do banco (' + (t.data ? fmtDate(t.data) : 'data') + (t.banco ? ' · ' + t.banco : '') + ') está em MÊS FECHADO.\n\nNão dá pra desfazer nem mudar o vínculo (nem o recebimento ligado a ele) por aqui — isso mudaria um mês já fechado.\n\nSe precisar MESMO mexer, use "Ajuste de mês fechado".');
+    return true;
+  } catch (e) { return false; }
+}
 function unlinkExtrato(id) {
+  if (_travaVinculoExtratoFechado(id)) return;   // mês fechado: não desfaz vínculo por aqui
   delete extratoLinks[id];
   saveData('extratoLinks', extratoLinks, {reduzOk:true});
   syncExtratoToRecebimentos();
@@ -12803,6 +12820,7 @@ function extAddManual(id) {
 }
 
 function linkExtratoInline(id) {
+  if (_travaVinculoExtratoFechado(id)) return;   // mês fechado: não cria/altera vínculo por aqui
   const checks = [...document.querySelectorAll(`.ext-pick-${id}:checked`)].map(c => c.value);
   const sel = document.getElementById('ext-sel-' + id);
   const manual = sel?.dataset.manual ? sel.dataset.manual.split(',').filter(Boolean) : [];
@@ -12833,7 +12851,9 @@ function linkExtratoInline(id) {
 // valor batendo (±0,10) com exatamente UM pedido PIX em aberto.
 // Casos ambíguos (vários pedidos com mesmo valor) ficam para vínculo manual.
 function autoVincularExtrato() {
-  const creditos = extratoBancario.filter(t => t.valor > 0 && !extratoLinks[t.id]);
+  const creditos = extratoBancario.filter(t => t.valor > 0 && !extratoLinks[t.id]
+    && !(typeof diaFechado === 'function' && diaFechado(t.data, t.banco))
+    && !(typeof _mesCongeladoCR === 'function' && _mesCongeladoCR(t.data))); // nunca auto-vincula crédito de mês/dia fechado
   // Pedidos já usados em algum vínculo (evita 2 créditos no mesmo pedido)
   const usados = new Set(
     Object.values(extratoLinks).flatMap(l => String(l.pedido).split(',').map(s => s.trim()))
@@ -13894,6 +13914,7 @@ function doManualLink(idx, pedId) {
 function vincularRecebSemPedido(realIdx) {
   const r = recebimentosConsolidado[realIdx];
   if (!r) return;
+  if (r._extratoId && _travaVinculoExtratoFechado(r._extratoId)) return; // receb ligado a extrato de mês fechado: não re-vincula por aqui
   const v = (document.getElementById('ep-' + realIdx)?.value || '').trim();
   if (!v) return;
   r.nped = v.split(',').map(s => s.trim()).filter(Boolean).join(',');
@@ -13911,6 +13932,7 @@ function toggleRecList(realIdx) {
 function vincularRecebPedido(realIdx, pedId) {
   const r = recebimentosConsolidado[realIdx];
   if (!r) return;
+  if (r._extratoId && _travaVinculoExtratoFechado(r._extratoId)) return; // receb ligado a extrato de mês fechado: não re-vincula por aqui
   r.nped = String(pedId);
   recebDesvinculado = recebDesvinculado.filter(k => k !== recBaseKey(r));
   saveData('recebDesvinculado', recebDesvinculado);
@@ -15739,6 +15761,7 @@ function cbConciliarRepasse(extId) {
   renderBanco();
 }
 function cbDesfazerRepasse(extId) {
+  if (_travaVinculoExtratoFechado(extId)) return;   // mês fechado
   const t = extratoBancario.find(x => x.id === extId);
   if (t && bloqueadoPorFechamento(t.data, t.banco)) return;
   delete repasseLinks[extId];
@@ -15770,6 +15793,7 @@ function cbSomaRepasse(extId, alvo) {
 }
 // Concilia o depósito SÓ com os recebimentos que o usuário flegou (não adivinha combinações).
 function cbVincularRepasse(extId, alvo) {
+  if (_travaVinculoExtratoFechado(extId)) return;   // mês fechado
   const t = extratoBancario.find(x => x.id === extId);
   if (!t) return;
   if (bloqueadoPorFechamento(t.data, t.banco)) return;
@@ -15828,6 +15852,7 @@ function autoConciliarAposUpload(banco) {
 }
 // Vincula um débito do extrato a UMA ou VÁRIAS Contas a Pagar (marca como pagas, pela data do banco).
 function cbVincularDebito(extId, alvo) {
+  if (_travaVinculoExtratoFechado(extId)) return;   // mês fechado
   const checks = [...document.querySelectorAll('.cb-deb-pick-' + extId + ':checked')];
   if (!checks.length) { alert('Marque pelo menos uma conta.'); return; }
   const t = extratoBancario.find(x => x.id === extId);
@@ -15925,6 +15950,7 @@ function cbVincularDebito(extId, alvo) {
 }
 // Desfaz o vínculo: reverte "pago", o valor alterado e remove contas criadas por este vínculo.
 function cbDesfazerDebito(extId) {
+  if (_travaVinculoExtratoFechado(extId)) return;   // mês fechado
   const _t = extratoBancario.find(x => x.id === extId);
   if (_t && bloqueadoPorFechamento(_t.data, _t.banco)) return;
   debLinkItens(debitoLinks[extId]).forEach(it => {
@@ -16015,6 +16041,7 @@ function cbToggleDespBox(extId) {
 }
 // Lança uma despesa (tarifa etc.) a partir de um débito: cria Conta a Pagar já paga com a categoria escolhida.
 function cbLancarDespesa(extId, alvo) {
+  if (_travaVinculoExtratoFechado(extId)) return;   // mês fechado
   const catEl = document.getElementById('cb-cat-' + extId);
   const empEl = document.getElementById('cb-emp-' + extId);
   const categoria = catEl ? catEl.value : '';
@@ -16081,6 +16108,7 @@ function cbToggleRecBox(extId) {
 // Lança uma RECEITA avulsa (rendimento etc.) a partir de um crédito do extrato.
 // Cria uma receita já recebida que aparece em Contas a Receber e marca o crédito como conciliado.
 function cbLancarReceita(extId, alvo) {
+  if (_travaVinculoExtratoFechado(extId)) return;   // mês fechado
   const catEl = document.getElementById('cb-rec-cat-' + extId);
   const empEl = document.getElementById('cb-rec-emp-' + extId);
   const categoria = catEl ? catEl.value : '';
@@ -16108,6 +16136,7 @@ function cbLancarReceita(extId, alvo) {
 }
 // Desfaz a receita avulsa de um crédito (remove a receita e o vínculo).
 function cbDesfazerReceita(extId) {
+  if (_travaVinculoExtratoFechado(extId)) return;   // mês fechado
   const t = extratoBancario.find(x => x.id === extId);
   if (t && bloqueadoPorFechamento(t.data, t.banco)) return;
   receitasAvulsas = receitasAvulsas.filter(r => r._extratoId !== extId);
