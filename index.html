@@ -571,7 +571,7 @@ async function _sbToken() {
 const EMPRESA_ID = 'rokbox_financeiro';
 
 // Versão visível no topo (ajuda a confirmar se o navegador pegou a última publicação)
-const APP_VERSION = 'v840/10-893';
+const APP_VERSION = 'v841/10-894';
 
 // ── AVISO DE VERSÃO NOVA + trava de salvar em ABA VELHA ───────────────────────────────────────
 // Se o site publicado estiver com versão MAIS NOVA que esta aba, mostra uma faixa "clique p/ atualizar"
@@ -15379,6 +15379,30 @@ function reabrirVendas(m) {
   try { fecharModalVendas(); } catch (e) {} try { renderVendas(); } catch (e) {}
   alert('✓ Vendas de ' + mesLabel(m) + ' reabertas. O sync volta a seguir o Bling nesse mês.');
 }
+// Quadro "Diferenças de meses fechados" (lê ajustesMesFechadoManual): Mês | Pedido/Conta | Valor | Motivo | Situação | Registrado em.
+// Pendente = ainda não acertada. "Sem efeito em valor" = vínculo faltante / correção de id (fora da soma). Só leitura, não toca foto.
+function _difFechSemEfeito(e){ if(e.semEfeitoValor===true) return true; const t=String(e.tipo||'').toLowerCase(); return /v[íi]ncul|sem.?efeito|corre[çc].?o?-?id|id-fora/.test(t); }
+function _difFechSituacao(e){ if(e.situacao==='acertado'||e.situacao==='pendente') return e.situacao; return /^(confer|auditoria)/.test(String(e.tipo||'').toLowerCase())?'pendente':'acertado'; }
+function _difFechValor(e){ if(e.valorDif!=null && !isNaN(+e.valorDif)) return +e.valorDif; const its=Array.isArray(e.itens)?e.itens:[]; return +its.reduce((s,i)=>s+(+i.valor||0),0).toFixed(2); }
+function _difFechPed(e){ const its=Array.isArray(e.itens)?e.itens:[]; const ps=[...new Set(its.map(i=>i.pedido||i.conta||'').filter(Boolean).map(String))]; return ps.length?ps.map(p=>/^\d/.test(p)?('#'+p):p).join(', '):'—'; }
+function _difFechReg(ts){ if(ts==null) return ''; const s=String(ts); let d; if(typeof ts==='number'||/^\d{12,}$/.test(s)) d=new Date(Number(ts)); else d=new Date(s.length<=10?s+'T12:00:00':s); return isNaN(d)?s:d.toLocaleDateString('pt-BR'); }
+function _quadroDifFechadoHTML(){
+  const esc = s => String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  const log = (ajustesMesFechadoManual||[]).filter(e=>e&&typeof e==='object');
+  if(!log.length) return '';
+  const difs=[], semEf=[]; log.forEach(e=>(_difFechSemEfeito(e)?semEf:difs).push(e));
+  const pend={}; difs.forEach(e=>{ if(_difFechSituacao(e)==='pendente'){ const m=e.mes||'—'; pend[m]=(pend[m]||0)+_difFechValor(e); } });
+  const mp=Object.keys(pend).sort(); const tot=+Object.values(pend).reduce((s,v)=>s+v,0).toFixed(2);
+  const topo = mp.length?`<div style="font-size:12px;margin:6px 0">Pendentes por mês: ${mp.map(m=>`<b>${mesLabel(m)}</b> ${fmtVal(pend[m])}`).join(' · ')} <span style="color:var(--muted)">(total ${fmtVal(tot)})</span></div>`:`<div style="font-size:12px;margin:6px 0;color:var(--lime,#3fb950)">Nenhuma diferença pendente.</div>`;
+  const difOrd=difs.slice().sort((a,b)=>{ const pa=_difFechSituacao(a)==='pendente'?0:1,pb=_difFechSituacao(b)==='pendente'?0:1; if(pa!==pb)return pa-pb; return String(b.mes||'').localeCompare(String(a.mes||'')); });
+  const row=e=>{ const sit=_difFechSituacao(e); const cor=sit==='pendente'?'#d97706':'#3fb950'; return `<tr style="border-bottom:1px solid var(--border)"><td style="padding:5px 8px;white-space:nowrap">${esc(mesLabel(e.mes||'—'))}</td><td style="padding:5px 8px">${esc(_difFechPed(e))}</td><td style="padding:5px 8px;text-align:right;font-weight:700">${fmtVal(_difFechValor(e))}</td><td style="padding:5px 8px;font-size:12px;color:var(--muted)">${esc(e.motivo||e.detalhe||e.tipo||'')}</td><td style="padding:5px 8px;font-weight:700;color:${cor}">${sit}</td><td style="padding:5px 8px;white-space:nowrap;color:var(--muted);font-size:11px">${esc(_difFechReg(e.ts))}</td></tr>`; };
+  const semEfHTML = semEf.length?`<div style="margin-top:10px;font-size:12px;color:var(--muted)">Registros sem efeito em valor:</div><div style="overflow:auto"><table style="width:100%;border-collapse:collapse;font-size:12px"><tbody>${semEf.map(e=>`<tr style="border-bottom:1px solid var(--border)"><td style="padding:4px 8px;white-space:nowrap">${esc(mesLabel(e.mes||'—'))}</td><td style="padding:4px 8px;color:var(--muted)">${esc(e.motivo||e.detalhe||e.tipo||'')}</td><td style="padding:4px 8px;white-space:nowrap;color:var(--muted)">${esc(_difFechReg(e.ts))}</td></tr>`).join('')}</tbody></table></div>`:'';
+  return `<div style="margin-top:16px"><h4 style="margin:0 0 2px">📋 Diferenças de meses fechados</h4>
+    <div style="font-size:11.5px;color:var(--muted)">Só leitura. A situação vira "acertado" quando você fizer o "Ajuste de mês fechado" com ok. A foto não é tocada aqui.</div>
+    ${topo}
+    <div style="overflow:auto;max-height:40vh"><table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr style="text-align:left;color:var(--muted)"><th style="padding:5px 8px">Mês</th><th style="padding:5px 8px">Pedido/Conta</th><th style="padding:5px 8px;text-align:right">Valor</th><th style="padding:5px 8px">Motivo</th><th style="padding:5px 8px">Situação</th><th style="padding:5px 8px">Registrado em</th></tr></thead><tbody>${difOrd.map(row).join('')}</tbody></table></div>
+    ${semEfHTML}</div>`;
+}
 // Lista "Ajustes de meses fechados" (mudança do Bling depois de fechar as vendas). Cada item: ciente / reabrir / lançar no mês aberto.
 function abrirAjustesFechado() {
   try { if (typeof AF !== 'undefined' && AF.fechar) AF.fechar(); } catch (e) {}
@@ -15400,8 +15424,7 @@ function abrirAjustesFechado() {
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><h3 style="margin:0">🔒 Ajustes de meses fechados</h3><button onclick="(document.getElementById('ajfech-modal')||{}).remove&&document.getElementById('ajfech-modal').remove()" class="btn ghost sm">✕</button></div>
     <div style="font-size:12px;color:var(--muted);margin-bottom:8px">O Bling mudou estes pedidos DEPOIS de você fechar as vendas do mês. A foto NÃO muda. Escolha, por item: ciente (só registra), reabrir o mês, ou lançar o ajuste no mês aberto.</div>
     ${itens.length ? `<div style="overflow:auto;max-height:60vh"><table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr style="text-align:left;color:var(--muted)"><th style="padding:5px 8px">Mês</th><th style="padding:5px 8px">Pedido</th><th style="padding:5px 8px">Campo</th><th style="padding:5px 8px">Antes → Depois</th><th style="padding:5px 8px">Ação</th></tr></thead><tbody>${linhas}</tbody></table></div>` : '<div style="color:var(--muted)">Nada pendente do Bling. 🎉</div>'}
-    ${manuais.length ? `<div style="margin-top:14px;font-size:12px;color:var(--muted)">Ajustes manuais registrados (a foto do mês NÃO muda, é só um lembrete para quando o mês for conferido):</div>
-    <div style="overflow:auto;max-height:40vh;margin-top:4px"><table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr style="text-align:left;color:var(--muted)"><th style="padding:5px 8px">Mês</th><th style="padding:5px 8px">O quê</th><th style="padding:5px 8px">Quando</th></tr></thead><tbody>${linhasM}</tbody></table></div>` : ''}
+    ${_quadroDifFechadoHTML()}
   </div>`;
 }
 function ajusteCiente(i) { if (!ajustesMesFechado[i]) return; ajustesMesFechado[i].status = 'ciente'; saveData('ajustesMesFechado', ajustesMesFechado); abrirAjustesFechado(); }
