@@ -571,7 +571,7 @@ async function _sbToken() {
 const EMPRESA_ID = 'rokbox_financeiro';
 
 // Versão visível no topo (ajuda a confirmar se o navegador pegou a última publicação)
-const APP_VERSION = 'v839/10-892';
+const APP_VERSION = 'v840/10-893';
 
 // ── AVISO DE VERSÃO NOVA + trava de salvar em ABA VELHA ───────────────────────────────────────
 // Se o site publicado estiver com versão MAIS NOVA que esta aba, mostra uma faixa "clique p/ atualizar"
@@ -742,7 +742,7 @@ let _permitirTruncLinks = false; // uma operação que reduz em massa de propós
 // CONCORRÊNCIA FAIL-CLOSED: nessas chaves são o núcleo financeiro. Se NÃO der pra confirmar o atualizado_em do
 // banco antes de gravar (sem baseline na sessão OU a checagem falhou), NÃO grava — evita overwrite cego de uma
 // alteração feita fora da aba. Dá o aviso pra F5. (Demais chaves seguem fail-open: offline não trava o salvar.)
-const _CONCORR_CRITICAS = new Set(['contasPagar', 'recebimentosConsolidado', 'debitoLinks', 'pedidos', 'boletosAvulsos', 'boletoCobrancaStatus']);
+const _CONCORR_CRITICAS = new Set(['contasPagar', 'recebimentosConsolidado', 'debitoLinks', 'pedidos', 'boletosAvulsos', 'boletoCobrancaStatus', 'crFechado', 'cpFechado', 'balanceteFechado', 'mesesFechados']);
 // ── TRAVA DE MÊS FECHADO ──────────────────────────────────────────────────
 // Nenhuma rotina automática pode ALTERAR, MESCLAR ou APAGAR uma conta com vencimento OU pagamento em mês
 // FECHADO. Só ação MANUAL ("Ajuste de mês fechado"), que passa opts.ajusteMesFechado ou liga o flag abaixo.
@@ -6151,6 +6151,18 @@ function _avisarFlatIncompleto(n, nAnt) {
   el.innerHTML = '⚠ "Atualizar Power BI" veio incompleto (' + n + ' linhas, antes ' + nAnt + '). NÃO sobrescrevi o relatório bom. Tire a busca/filtro do Contas a Receber e rode de novo.'
     + ' <button onclick="this.parentNode.style.display=\'none\'" style="margin-left:10px;background:#fff;color:#c0392b;border:0;border-radius:6px;padding:3px 10px;font-weight:800;cursor:pointer">ok</button>';
 }
+// FANTASMA de mês fechado (só leitura): uma linha do flatCR é "fantasma" e deve sair quando está EM ABERTO (sem
+// liquidação), NÃO tem dívida real do cliente (atraso_real ~0) e o pedido já consta na foto oficial do mês do seu
+// vencimento. Isso tira o pedido pago-mas-sem-baixa-casada que a reconstrução reabria (ex.: #357), SEM derrubar uma
+// PARCELA de boleto realmente em aberto do mesmo pedido/mês (ex.: #40669 P3 venc 30/11, atraso_real 643,58): essa
+// tem dívida real, não é fantasma. Antes o filtro olhava só pedido+mês e engolia a P3 (a foto só tinha a P2).
+function _ehFantasmaFechado(r, oficialPed) {
+  if (r.data_liquidacao || !r.pedido) return false;
+  if ((+r.atraso_real || 0) > TOL_RECEB) return false; // dívida real → parcela em aberto legítima, mantém
+  const vm = String(r.vencimento || '').slice(0, 7);
+  const _normPed = p => String(p == null ? '' : p).replace(/\.0+$/, '').trim();
+  return !!(oficialPed[vm] && oficialPed[vm].has(_normPed(r.pedido)));
+}
 async function _syncPowerBI() {
   _invalidarAloc();
   const dISO = v => { const d = v instanceof Date ? v : (v ? new Date(v) : null); return (d && !isNaN(d)) ? (d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0')) : null; };
@@ -6263,11 +6275,9 @@ async function _syncPowerBI() {
     crFlat = crFlat.filter(r => {
       // 1) tira as REALIZADAS do mês fechado (substituídas pela planilha oficial logo abaixo).
       if (r.data_liquidacao && _mesCR.includes(String(r.data_liquidacao).slice(0, 7))) return false;
-      // 2) tira FANTASMA "em aberto": sem liquidação, com vencimento num mês fechado, cujo pedido JÁ consta na planilha
-      //    oficial daquele mês. A reconstrução reabria esses pedidos (ex.: #357 pago, mas sem a baixa casada), inflando
-      //    o A Receber/Power BI/placar. A oficial já representa o pedido no mês → o "em aberto" é espúrio. NÃO recalcula
-      //    o mês fechado (não mexe nas linhas oficiais nem no total realizado); só remove a linha fantasma.
-      if (!r.data_liquidacao && r.pedido) { const vm = String(r.vencimento || '').slice(0, 7); if (_oficialPed[vm] && _oficialPed[vm].has(_normPed(r.pedido))) return false; }
+      // 2) tira FANTASMA "em aberto" (pedido pago-mas-sem-baixa-casada que a reconstrução reabria, ex.: #357), MAS
+      //    preserva PARCELA de boleto realmente em aberto do mesmo pedido/mês (ex.: #40669 P3, atraso_real>0). Ver _ehFantasmaFechado.
+      if (_ehFantasmaFechado(r, _oficialPed)) return false;
       return true;
     });
     _mesCR.forEach(m => (crFechado[m] || []).forEach(r => crFlat.push(r)));
