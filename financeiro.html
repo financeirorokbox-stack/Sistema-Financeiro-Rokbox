@@ -560,7 +560,11 @@ async function _lerConferencia(limit){
 function _confAlertaLinha(a){
   if(a.banco) return `🟡 <b>Banco:</b> ${_escAc(a.acao||'acima de 60% do limite (500 MB)')}`;
   const nome=_CHAVE_LABEL[a.chave]||a.chave;
-  if(a.mes_fechado) return `🔴 <b>Mês fechado alterado:</b> ${nome} — confira a foto oficial.`;
+  if(a.mes_fechado){
+    const ondeMes=a.mes?(' ('+_escAc(a.mes)+')'):'';
+    if(a.explicado) return `🟡 <b>Mês fechado ${_escAc(nome)}${ondeMes}:</b> mudou pelo fechamento/ajuste recente — ${_escAc(a.acao||'explicado')}.`;
+    return `🔴 <b>Mês fechado alterado:</b> ${_escAc(nome)}${ondeMes} — sem fechamento nem registro. Confira a foto oficial.`;
+  }
   const txt=`<b>${nome}</b>: ${a.antes} → ${a.depois} (${a.delta})`;
   if(a.explicado) return `🟡 ${txt} — <b>explicado:</b> ${_escAc(a.quem||'—')}, ${_fmtAcDate(a.quando)}, ${_escAc(a.acao||'ação manual')}`;
   return `🔴 ${txt} — <b style="color:var(--red)">sem ação manual que explique</b>`;
@@ -589,6 +593,16 @@ function _difPedidos(e){ const its=Array.isArray(e.itens)?e.itens:[]; const ps=[
 async function _quadroDiferencasFechado(){
   let log=null; try{ log=await gk('ajustesMesFechadoManual'); }catch(e){}
   if(!Array.isArray(log)) log=[];
+  log=log.slice();
+  // MERGE (Parte B→A): diferenças de MÊS FECHADO detectadas pela conferência automática (flatConferencias.pendFechado)
+  // entram como PENDENTES, deduplicadas contra o que já está em ajustesMesFechadoManual (mesmo mês+pedido). Só leitura,
+  // não grava nada nem toca foto.
+  try{
+    const conf=await gk('flatConferencias');
+    const pend=(conf&&Array.isArray(conf.pendFechado))?conf.pendFechado:[];
+    const _temRegistro=(mes,ped)=>log.some(L=>{ if(!L||L._conf||L.mes!==mes) return false; if(!ped) return true; const its=Array.isArray(L.itens)?L.itens:[]; return its.some(i=>String(i.pedido||i.conta||'')===String(ped)); });
+    pend.forEach(e=>{ if(!e||!e.mes) return; const ped=String(e.pedido||''); if(_temRegistro(e.mes,ped)) return; log.push({ mes:e.mes, tipo:'conferencia-automatica', itens:ped?[{pedido:ped,valor:+e.valor||0}]:[], motivo:(e.motivo||'Diferença encontrada pela conferência'), situacao:'pendente', valorDif:+e.valor||0, ts:(conf&&conf.geradoEm)||Date.now(), _conf:true }); });
+  }catch(e){}
   const difs=[], semEf=[];
   log.forEach(e=>{ if(!e||typeof e!=='object') return; (_difSemEfeito(e)?semEf:difs).push(e); });
   if(!difs.length && !semEf.length) return `<div class="card" style="margin-bottom:14px"><div style="font-size:15px;font-weight:700;margin-bottom:6px">📋 Diferenças de meses fechados</div><div style="color:var(--muted)">Nenhuma diferença.</div></div>`;
@@ -614,6 +628,39 @@ async function _quadroDiferencasFechado(){
     ${semEfHTML}
   </div>`;
 }
+// ── 12 pontos da conferência automática (Parte B) — lê flatConferencias.checks (gerado no _syncPowerBI do Gestão). ──
+const _emojiCheck = c => c==='vermelho'?'🔴':(c==='amarelo'?'🟡':'🟢');
+function _achadoLinha(a){
+  const v=(a&&a.valor!=null&&!isNaN(+a.valor))?(' · '+brl(+a.valor)):'';
+  const d=(a&&a.data)?(' · '+_escAc(String(a.data))):'';
+  return `<div style="font-size:11px;color:var(--muted);padding:1px 0 1px 22px">— ${_escAc((a&&a.ref)||'')}${v}${d}${(a&&a.obs)?(' · '+_escAc(a.obs)):''}</div>`;
+}
+async function _conferencia12HTML(){
+  let conf=null; try{ conf=await gk('flatConferencias'); }catch(e){}
+  const checks=(conf&&Array.isArray(conf.checks))?conf.checks.slice():[];
+  if(!checks.length) return '';   // robô ainda não gerou os checks (versão nova)
+  // Check 10 (Painel desatualizado): compara geradoEm × atualizado_em de pedidos/contas/extrato.
+  try{
+    const ger=conf.geradoEm?new Date(conf.geradoEm).getTime():0;
+    const ats=await Promise.all(['pedidos','contasPagar','extratoBancario'].map(k=>gkMetaAt(k)));
+    const maxAt=ats.filter(Boolean).map(s=>new Date(s).getTime()).reduce((a,b)=>Math.max(a,b),0);
+    const c10=checks.find(c=>c.n===10);
+    if(c10&&ger&&maxAt&&maxAt>ger+5*60000){ c10.cor='amarelo'; c10.resumo='O Painel (flat) foi gerado antes da última gravação de pedidos/contas/extrato. Rode "Atualizar Power BI".'; c10.achados=[{ref:'flat gerado',data:_fmtAt(new Date(ger).toISOString()),obs:'dados mais novos de '+_fmtAt(new Date(maxAt).toISOString())}]; }
+  }catch(e){}
+  checks.sort((a,b)=>a.n-b.n);
+  const nV=checks.filter(c=>c.cor==='vermelho').length, nA=checks.filter(c=>c.cor==='amarelo').length;
+  const corTopo=nV?'#e5534b':(nA?'#f59e0b':'#3fb950');
+  const geradoTxt=conf.geradoEm?_fmtAt(new Date(conf.geradoEm).toISOString()):'—';
+  const linhas=checks.map(c=>{
+    const ach=(Array.isArray(c.achados)&&c.achados.length)?`<div style="margin-top:2px">${c.achados.map(_achadoLinha).join('')}</div>`:'';
+    return `<div style="padding:7px 0;border-top:1px solid var(--line,#233)"><div style="display:flex;gap:8px;align-items:baseline"><div style="font-size:13px">${_emojiCheck(c.cor)}</div><div style="flex:1"><b style="font-size:12.5px">${c.n}. ${_escAc(c.titulo)}</b><div style="font-size:11.5px;color:var(--muted)">${_escAc(c.resumo||'')}</div>${ach}</div></div></div>`;
+  }).join('');
+  return `<div class="card" style="margin-bottom:14px;border:2px solid ${corTopo}55">
+    <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:4px"><div style="font-size:16px;font-weight:800">🔎 Conferência automática (12 pontos)</div><div style="font-size:12px;color:var(--muted);margin-left:auto">Gerada ${geradoTxt} · ${nV?('🔴 '+nV+'  '):''}${nA?('🟡 '+nA+'  '):''}🟢 ${checks.length-nV-nA}</div></div>
+    <div style="color:var(--muted);font-size:11.5px;margin-bottom:4px">Roda junto do "Atualizar Power BI" e do robô (de hora em hora). Só lê. Diferença em mês fechado também entra no quadro "Diferenças de meses fechados".</div>
+    ${linhas}
+  </div>`;
+}
 async function renderConferencia(){
   const el=document.getElementById('conferencia-conteudo'); if(!el) return;
   if(!ehAdmin()){ el.innerHTML='<div class="card">Disponível só para o admin.</div>'; return; }
@@ -621,6 +668,7 @@ async function renderConferencia(){
   let lista; try{ lista=await _lerConferencia(30); }catch(e){ lista=null; }
   if(lista===null){ el.innerHTML='<div class="card">Não foi possível ler a conferência agora. Tente de novo.</div>'; return; }
   let quadroDif=''; try{ quadroDif=await _quadroDiferencasFechado(); }catch(e){ quadroDif=''; }
+  let checks12=''; try{ checks12=await _conferencia12HTML(); }catch(e){ checks12=''; }
   const ult=lista[0];
   const cor = ult?_confCor(ult.status):'#8b949e';
   let _avFlat=null; try{ _avFlat=await gk('bkpAvisoFlat'); }catch(e){}
@@ -646,6 +694,7 @@ async function renderConferencia(){
       ${bancoHTML}
       ${avFlatHTML}
     </div>
+    ${checks12}
     ${quadroDif}
     <div class="card">
       <div style="font-size:15px;font-weight:700;margin-bottom:10px">Últimas conferências</div>

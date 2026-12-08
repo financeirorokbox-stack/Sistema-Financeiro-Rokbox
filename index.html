@@ -571,7 +571,7 @@ async function _sbToken() {
 const EMPRESA_ID = 'rokbox_financeiro';
 
 // Versão visível no topo (ajuda a confirmar se o navegador pegou a última publicação)
-const APP_VERSION = 'v841/10-894';
+const APP_VERSION = 'v842/10-895';
 
 // ── AVISO DE VERSÃO NOVA + trava de salvar em ABA VELHA ───────────────────────────────────────
 // Se o site publicado estiver com versão MAIS NOVA que esta aba, mostra uma faixa "clique p/ atualizar"
@@ -6163,6 +6163,208 @@ function _ehFantasmaFechado(r, oficialPed) {
   const _normPed = p => String(p == null ? '' : p).replace(/\.0+$/, '').trim();
   return !!(oficialPed[vm] && oficialPed[vm].has(_normPed(r.pedido)));
 }
+// ════════════════════════════════════════════════════════════════════
+// CONFERÊNCIA AUTOMÁTICA — 12 checks (Parte B). Roda dentro do _syncPowerBI (botão "Atualizar Power BI"
+// e robô de hora em hora); grava em flatConferencias.checks; aparece na aba Conferência do Painel.
+// Cada check: {n, titulo, cor:'verde'|'amarelo'|'vermelho', resumo, achados:[{ref,valor,data,obs}]}.
+// SÓ LÊ — não altera dado, foto nem mês fechado. Diferença em MÊS FECHADO também vira item PENDENTE
+// no quadro da Parte A (coletada em _pendFechado; o quadro deduplica contra ajustesMesFechadoManual).
+// Verde = nada a ver; amarelo = achado informativo/reconciliação fora de tolerância; vermelho = problema real.
+function _conferencia12(crFlat, cpFlat) {
+  const TOLc = 1.00;                         // tolerância de reconciliação (R$ 1,00)
+  const fech = [...new Set((typeof mesesFechados !== 'undefined' ? mesesFechados : []))].filter(Boolean);
+  const isFech = m => fech.includes(m);
+  const _m = d => String(d || '').slice(0, 7);
+  const _np = p => String(p == null ? '' : p).replace(/\.0+$/, '').trim();
+  const _norm = s => String(s || '').trim().toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+  const cr = Array.isArray(crFlat) ? crFlat : [];
+  const cp = Array.isArray(cpFlat) ? cpFlat : [];
+  const ext = (typeof extratoBancario !== 'undefined' && Array.isArray(extratoBancario)) ? extratoBancario : [];
+  const crF = (typeof crFechado !== 'undefined' && crFechado) ? crFechado : {};
+  const cpF = (typeof cpFechado !== 'undefined' && cpFechado) ? cpFechado : {};
+  const _pend = [];                          // diffs de mês fechado p/ a Parte A
+  const checks = [];
+  const add = (n, titulo, cor, resumo, achados) => checks.push({ n, titulo, cor, resumo, achados: (achados || []).slice(0, 60) });
+  const safe = (n, titulo, fn) => { try { fn(); } catch (e) { add(n, titulo, 'amarelo', 'não deu pra conferir agora (' + (e && e.message || e) + ')', []); } };
+
+  // 1) FOTO CR × créditos de clientes do extrato (por mês fechado) — o que a foto diz ter recebido no banco
+  //    bate com os créditos de cliente que entraram no extrato naquele mês? Reconciliação (informativa).
+  safe(1, 'Foto CR × créditos de clientes (extrato)', () => {
+    const ach = []; let cor = 'verde';
+    fech.forEach(m => {
+      const foto = (crF[m] || []).filter(r => r.liq_banco !== false).reduce((s, r) => s + (+r.recebido_liquido || 0), 0);
+      const extCli = ext.filter(t => (+t.valor || 0) > 0 && _m(t.data) === m && (repasseLinks[t.id] || (extratoLinks[t.id] && extratoLinks[t.id].pedido) || receitaLinks[t.id]))
+        .reduce((s, t) => s + (+t.valor || 0), 0);
+      const dif = +(foto - extCli).toFixed(2);
+      if (Math.abs(dif) > TOLc) { cor = 'amarelo'; ach.push({ ref: m, valor: dif, data: m, obs: 'Foto CR ' + fmtVal(+foto.toFixed(2)) + ' × extrato ' + fmtVal(+extCli.toFixed(2)) }); }
+    });
+    add(1, 'Foto CR × créditos de clientes (extrato)', cor, cor === 'verde' ? 'As fotos de CR batem com os créditos de cliente no extrato.' : ach.length + ' mês(es) com diferença entre a foto de CR e o extrato.', ach);
+  });
+
+  // 2) FOTO CP × débitos + estornos do extrato (por mês fechado) — reconciliação (informativa)
+  safe(2, 'Foto CP × débitos do extrato', () => {
+    const ach = []; let cor = 'verde';
+    fech.forEach(m => {
+      const foto = (cpF[m] || []).filter(r => r.liq_banco !== false && !r.cancelado).reduce((s, r) => s + (+r.valor || 0), 0);
+      const extDeb = ext.filter(t => (+t.valor || 0) < 0 && _m(t.data) === m).reduce((s, t) => s + Math.abs(+t.valor || 0), 0);
+      const dif = +(foto - extDeb).toFixed(2);
+      if (Math.abs(dif) > TOLc) { cor = 'amarelo'; ach.push({ ref: m, valor: dif, data: m, obs: 'Foto CP ' + fmtVal(+foto.toFixed(2)) + ' × extrato ' + fmtVal(+extDeb.toFixed(2)) }); }
+    });
+    add(2, 'Foto CP × débitos do extrato', cor, cor === 'verde' ? 'As fotos de CP batem com os débitos do extrato.' : ach.length + ' mês(es) com diferença entre a foto de CP e o extrato.', ach);
+  });
+
+  // 3) DUPLA CONTAGEM de recebimento (mesma parcela contada em 2 meses): linhas de foto × pagamentos REAIS.
+  //    Fonte de pagamentos reais = recebimentosConsolidado (não estorno) + boletos avulsos pagos + crédito do
+  //    extrato ligado ao pedido (extratoLinks/receitaLinks), cada pagamento UMA vez. Por pedido e VALOR:
+  //    nº de linhas recebidas nas fotos (qualquer mês) × nº de pagamentos reais. MAIS linhas que pagamentos =
+  //    duplicata (amarelo, entra no quadro da Parte A; a linha "a mais" é a de liquidação mais ANTIGA, porque
+  //    "vale o mês em que caiu no banco" = o crédito, que é o mais recente). Linha SEM nenhuma fonte de
+  //    pagamento = "a conferir" (lista à parte, FORA do quadro), NUNCA duplicata (ex.: avulsos, dinheiro).
+  safe(3, 'Dupla contagem de recebimento (foto × pagamentos reais)', () => {
+    const _recs = (typeof recebimentosConsolidado !== 'undefined' && Array.isArray(recebimentosConsolidado)) ? recebimentosConsolidado : [];
+    const _av = (typeof boletosAvulsos !== 'undefined' && Array.isArray(boletosAvulsos)) ? boletosAvulsos : [];
+    // foto: linhas realmente recebidas (recebido_liquido>0 e com data de liquidação), por pedido|valor
+    const fotoByPV = {};
+    fech.forEach(m => (crF[m] || []).forEach(r => {
+      const ped = _np(r.pedido); if (!ped) return;
+      if (!((+r.recebido_liquido || 0) > TOL_RECEB) || !r.data_liquidacao) return;
+      const val = +(+r.valor_bruto || 0).toFixed(2); const k = ped + '|' + val.toFixed(2);
+      (fotoByPV[k] = fotoByPV[k] || []).push({ mes: m, liq: String(r.data_liquidacao).slice(0, 10), valor: val, ped, cliente: r.cliente || '' });
+    }));
+    // pagamentos reais por pedido|valor (recebimentosConsolidado, não estorno)
+    const realByPV = {};
+    _recs.forEach(r => {
+      if (r._estornoChave) return; const val = +(+r.bruto || 0).toFixed(2); if (!(val > TOL_RECEB)) return;
+      [...new Set(String(r.nped || '').split(',').map(s => _np(s)).filter(Boolean))].forEach(ped => { const k = ped + '|' + val.toFixed(2); realByPV[k] = (realByPV[k] || 0) + 1; });
+    });
+    // fontes extra (só pra tirar da lista "a conferir", não entram na contagem de duplicata): avulso pago com o valor,
+    // ou crédito do extrato ligado ao pedido.
+    const _avVal = new Set(_av.filter(a => a && a.dataPagamento).map(a => (+(+a.valor || 0)).toFixed(2)));
+    const _pedComCredito = new Set();
+    try { Object.keys(extratoLinks || {}).forEach(id => { const lk = extratoLinks[id]; if (lk && lk.pedido) String(lk.pedido).split(',').forEach(p => _pedComCredito.add(_np(p))); }); } catch (e) {}
+    const temFonteExtra = (ped, valKey) => _avVal.has(valKey) || _pedComCredito.has(ped);
+    const dup = [], aConf = [];
+    Object.entries(fotoByPV).forEach(([k, lines]) => {
+      const real = realByPV[k] || 0;
+      const valKey = k.split('|')[1]; const ped = lines[0].ped;
+      if (real === 0) { if (!temFonteExtra(ped, valKey)) lines.forEach(l => aConf.push(l)); return; } // sem fonte → a conferir (nunca duplicata)
+      const excesso = lines.length - real;
+      if (excesso > 0) {
+        const ord = lines.slice().sort((a, b) => String(a.liq).localeCompare(String(b.liq)));
+        ord.slice(0, excesso).forEach(l => { dup.push(l); _pend.push({ mes: l.mes, pedido: l.ped, valor: l.valor, motivo: 'Dupla contagem (recebido em ' + [...new Set(lines.map(x => x.mes))].join('/') + '; vale o mês do crédito no banco)' }); });
+      }
+    });
+    const achDup = dup.sort((a, b) => String(a.mes).localeCompare(b.mes)).map(l => ({ ref: '#' + l.ped, valor: l.valor, data: l.liq, obs: (l.cliente || '') + ' — linha de ' + l.mes + ' a mais' }));
+    const achConf = aConf.slice(0, 15).map(l => ({ ref: '#' + l.ped, valor: l.valor, data: l.liq, obs: (l.cliente || '') + ' — ' + l.mes + ' (sem pagamento localizado, conferir)' }));
+    const cor = dup.length ? 'amarelo' : (aConf.length ? 'amarelo' : 'verde');
+    const resumo = (dup.length ? dup.length + ' linha(s) de foto a mais (dupla contagem, revisar no quadro). ' : 'Nenhuma dupla contagem com pagamento real localizado. ') + (aConf.length ? ('+ ' + aConf.length + ' linha(s) "a conferir" (sem fonte de pagamento; não é duplicata).') : '');
+    add(3, 'Dupla contagem de recebimento (foto × pagamentos reais)', cor, resumo, achDup.concat(achConf));
+  });
+
+  // 4) PARCELA de boleto NÃO paga que sumiu do flatCR (tem dívida real mas não está no flat) — o bug do #40669 P3
+  safe(4, 'Parcela em aberto sumida do CR', () => {
+    const ach = []; const noFlat = {};
+    cr.forEach(r => { const ped = _np(r.pedido); if (ped) noFlat[ped + '|' + (r.vencimento || '')] = r; });
+    try {
+      (getBoletosPorPedido() || []).forEach(bp => {
+        (getParcelas(bp) || []).forEach(p => {
+          if (p.pago) return;
+          const venc = p.vencimento instanceof Date ? (p.vencimento.getFullYear() + '-' + String(p.vencimento.getMonth() + 1).padStart(2, '0') + '-' + String(p.vencimento.getDate()).padStart(2, '0')) : String(p.vencimento || '').slice(0, 10);
+          const vm = venc.slice(0, 7); if (!isFech(vm)) return;              // só mês fechado (o bug era ao fechar)
+          const ped = _np(bp.pedido);
+          const row = noFlat[ped + '|' + venc];
+          if (!row || !((+row.atraso_real || 0) > TOL_RECEB)) { ach.push({ ref: '#' + ped, valor: +p.valor || 0, data: venc, obs: 'parcela em aberto sem linha no CR do mês fechado' }); }
+        });
+      });
+    } catch (e) {}
+    add(4, 'Parcela em aberto sumida do CR', ach.length ? 'vermelho' : 'verde', ach.length ? ach.length + ' parcela(s) em aberto de mês fechado faltando no CR.' : 'Nenhuma parcela em aberto sumiu do CR.', ach);
+  });
+
+  // 5) Lançamento do extrato ligado a 2+ PEDIDOS ao mesmo tempo (split) — informativo (há splits legítimos)
+  safe(5, 'Lançamento ligado a vários pedidos', () => {
+    const ach = [];
+    Object.keys(extratoLinks || {}).forEach(id => {
+      const lk = extratoLinks[id]; if (!lk || !lk.pedido) return;
+      const peds = [...new Set(String(lk.pedido).split(',').map(s => _np(s)).filter(x => x && !x.startsWith('AV:')))];
+      if (peds.length >= 2) { const t = ext.find(x => String(x.id) === String(id)); ach.push({ ref: 'ext ' + id, valor: t ? +Math.abs(t.valor || 0).toFixed(2) : 0, data: t ? t.data : '', obs: peds.length + ' pedidos: #' + peds.join(', #') }); }
+    });
+    add(5, 'Lançamento ligado a vários pedidos', ach.length ? 'amarelo' : 'verde', ach.length ? ach.length + ' lançamento(s) do extrato ligado(s) a 2+ pedidos (confira se o split está certo).' : 'Nenhum lançamento ligado a vários pedidos.', ach);
+  });
+
+  // 6) RECEBIMENTO em duplicidade (boleto avulso × pedido do sistema) — o caso Juliana
+  safe(6, 'Recebimento em duplicidade (avulso × sistema)', () => {
+    const ach = [];
+    const av = (typeof boletosAvulsos !== 'undefined' && Array.isArray(boletosAvulsos)) ? boletosAvulsos : [];
+    const pagosSis = {};
+    cr.forEach(r => { if (r.data_liquidacao) { const k = _norm(r.cliente) + '|' + (+r.recebido_liquido || +r.valor_bruto || 0).toFixed(2); (pagosSis[k] = pagosSis[k] || []).push(r); } });
+    av.forEach(a => {
+      if (!a || !a.dataPagamento) return;                                   // só avulso PAGO
+      const val = +(+a.valor || 0).toFixed(2); const k = _norm(a.cliente) + '|' + val.toFixed(2);
+      if (pagosSis[k]) { const r = pagosSis[k][0]; ach.push({ ref: a.cliente || '(sem nome)', valor: val, data: a.dataPagamento, obs: 'avulso pago + pedido ' + (r.pedido ? '#' + _np(r.pedido) : '') + ' com mesmo valor' }); }
+    });
+    add(6, 'Recebimento em duplicidade (avulso × sistema)', ach.length ? 'amarelo' : 'verde', ach.length ? ach.length + ' possível duplicidade (avulso pago com mesmo valor de um pedido).' : 'Nenhuma duplicidade avulso × sistema.', ach);
+  });
+
+  // 7) DÉBITO do extrato SEM vínculo com conta (tarifas soltas) — classifica pela categoria (categoriaLancamento)
+  safe(7, 'Débito do extrato sem vínculo', () => {
+    const ach = [];
+    ext.forEach(t => {
+      if ((+t.valor || 0) >= 0) return;                                     // só débito
+      if (debitoLinks[t.id]) return;                                        // já vinculado a conta
+      if (repasseLinks[t.id]) return;                                       // débito de repasse/gateway (tratado à parte)
+      const cat = (typeof categoriaLancamento === 'function' ? (categoriaLancamento(t) || '') : '');
+      if (/transfer|interna|aplica|resgate|estorno/i.test(cat)) return;     // movimento interno/estorno: não é conta a pagar
+      ach.push({ ref: 'ext ' + t.id, valor: +Math.abs(t.valor || 0).toFixed(2), data: t.data, obs: (cat || 'sem categoria') + ' — ' + String(t.memo || '').slice(0, 40) });
+    });
+    add(7, 'Débito do extrato sem vínculo', ach.length ? 'amarelo' : 'verde', ach.length ? ach.length + ' débito(s) do extrato ainda sem conta a pagar vinculada.' : 'Todo débito do extrato tem conta vinculada.', ach);
+  });
+
+  // 8) CONTAS A PAGAR com _uid REPETIDO (identidade duplicada)
+  safe(8, 'Conta a pagar com _uid repetido', () => {
+    const porUid = {};
+    cp.forEach(c => { const u = c.uid; if (!u) return; (porUid[u] = porUid[u] || []).push(c); });
+    const ach = [];
+    Object.entries(porUid).forEach(([u, arr]) => { if (arr.length >= 2) ach.push({ ref: u, valor: +arr[0].valor || 0, data: arr[0].vencimento || '', obs: arr.length + '× — ' + (arr[0].fornecedor || arr[0].descricao || '') }); });
+    add(8, 'Conta a pagar com _uid repetido', ach.length ? 'vermelho' : 'verde', ach.length ? ach.length + ' _uid de conta a pagar repetido.' : 'Nenhum _uid de conta a pagar repetido.', ach);
+  });
+
+  // 9) CR/CP sem EMPRESA ou sem CATEGORIA (classificação incompleta)
+  safe(9, 'CR/CP sem empresa ou categoria', () => {
+    const ach = [];
+    cr.forEach(r => { if (!String(r.empresa || '').trim() && (r.situacao !== 'Cancelado')) ach.push({ ref: r.pedido ? '#' + _np(r.pedido) : (r.cliente || 'CR'), valor: +r.valor_bruto || 0, data: r.vencimento || r.data_liquidacao || '', obs: 'CR sem empresa' }); });
+    cp.forEach(c => { if (c.cancelado) return; const semEmp = !String(c.empresa || '').trim(); const semCat = !String(c.categoria || '').trim(); if (semEmp || semCat) ach.push({ ref: c.numero || c.fornecedor || 'CP', valor: +c.valor || 0, data: c.vencimento || '', obs: 'CP ' + [semEmp ? 'sem empresa' : '', semCat ? 'sem categoria' : ''].filter(Boolean).join(' e ') }); });
+    add(9, 'CR/CP sem empresa ou categoria', ach.length ? 'amarelo' : 'verde', ach.length ? ach.length + ' lançamento(s) de CR/CP sem empresa ou categoria.' : 'Todo CR/CP tem empresa e categoria.', ach);
+  });
+
+  // 10) FLAT gerado ANTES da última gravação (Painel desatualizado) — o Painel refina este check no render
+  //     comparando geradoEm × atualizado_em de pedidos/contas/extrato. Aqui nasce verde (acabou de gerar).
+  add(10, 'Painel atualizado (flat recente)', 'verde', 'Conferência gerada agora, junto do Power BI.', []);
+
+  // 11) Soma C − D do extrato POR BANCO × variação do saldo no período (aritmética do extrato) — informativo
+  safe(11, 'C − D por banco × variação do saldo', () => {
+    const porBanco = {};
+    ext.forEach(t => { const b = t.banco || '(sem banco)'; const o = porBanco[b] = porBanco[b] || { c: 0, d: 0 }; const v = +t.valor || 0; if (v >= 0) o.c += v; else o.d += Math.abs(v); });
+    const ach = Object.entries(porBanco).sort((a, b) => a[0].localeCompare(b[0], 'pt-BR')).map(([b, x]) => ({ ref: b, valor: +(x.c - x.d).toFixed(2), data: '', obs: 'C ' + fmtVal(+x.c.toFixed(2)) + ' − D ' + fmtVal(+x.d.toFixed(2)) }));
+    add(11, 'C − D por banco × variação do saldo', 'verde', 'Movimento líquido por banco (C − D) — confira contra a variação do saldo de cada conta.', ach);
+  });
+
+  // 12) PEDIDO pago mas marcado "Em Aberto" no flatCR (ou o contrário) — o "pago sem baixa casada"
+  safe(12, 'Pedido pago × situação do CR', () => {
+    const ach = []; const _pidx = {}; pedidos.forEach(p => { _pidx[String(p.id)] = p; });
+    const vistos = {};
+    cr.forEach(r => {
+      const ped = _np(r.pedido); if (!ped || vistos[ped]) return; const p = _pidx[ped]; if (!p) return;
+      let falta = 0; try { falta = +_faltaPedido(p); } catch (e) { return; }
+      const temAberto = cr.some(x => _np(x.pedido) === ped && x.situacao === 'Em Aberto' && (+x.atraso_real || 0) > TOL_RECEB);
+      if (falta <= TOL_RECEB && temAberto) { vistos[ped] = 1; ach.push({ ref: '#' + ped, valor: +p.valor || 0, data: r.vencimento || '', obs: 'pedido quitado mas com parcela "Em Aberto" no CR' }); }
+    });
+    add(12, 'Pedido pago × situação do CR', ach.length ? 'amarelo' : 'verde', ach.length ? ach.length + ' pedido(s) quitado(s) ainda com parcela em aberto no CR.' : 'Situação do CR bate com o que cada pedido já pagou.', ach);
+  });
+
+  checks.sort((a, b) => a.n - b.n);
+  const resumo = { verde: checks.filter(c => c.cor === 'verde').length, amarelo: checks.filter(c => c.cor === 'amarelo').length, vermelho: checks.filter(c => c.cor === 'vermelho').length };
+  return { checks, resumo, pendFechado: _pend, geradoEm: Date.now() };
+}
 async function _syncPowerBI() {
   _invalidarAloc();
   const dISO = v => { const d = v instanceof Date ? v : (v ? new Date(v) : null); return (d && !isNaN(d)) ? (d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0')) : null; };
@@ -6328,7 +6530,11 @@ async function _syncPowerBI() {
   } catch (e) { console.warn('vendasFechado swap falhou:', e.message); }
   await saveData('flatVendas', vendasFlat);
   try { await saveData('flatBalancete', _exportBalancete()); } catch (e) { console.warn('balancete export falhou:', e.message); }
-  try { await saveData('flatConferencias', _scanConferenciasCR()); } catch (e) { console.warn('conferencias export falhou:', e.message); }
+  try {
+    const _conf = _scanConferenciasCR();
+    try { const c12 = _conferencia12(crFlat, cpFlat); _conf.checks = c12.checks; _conf.resumoChecks = c12.resumo; _conf.pendFechado = c12.pendFechado; _conf.geradoEm = c12.geradoEm; } catch (e) { console.warn('conferencia12 falhou:', e.message); }
+    await saveData('flatConferencias', _conf);
+  } catch (e) { console.warn('conferencias export falhou:', e.message); }
   // RECEBIMENTOS por pedido para o Painel (aba Recebimentos): usa a MESMA fonte da Conciliação
   // (getRecebimentosDoPedido → alocRecebGateway). Assim o Painel mostra a MESMA divisão, canal e data
   // de liquidação, sem recalcular por conta própria. Devolução fica num campo à parte (igual à coluna do Painel);
