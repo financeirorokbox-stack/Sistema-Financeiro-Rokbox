@@ -571,7 +571,7 @@ async function _sbToken() {
 const EMPRESA_ID = 'rokbox_financeiro';
 
 // Versão visível no topo (ajuda a confirmar se o navegador pegou a última publicação)
-const APP_VERSION = 'v842/10-895';
+const APP_VERSION = 'v843/10-896';
 
 // ── AVISO DE VERSÃO NOVA + trava de salvar em ABA VELHA ───────────────────────────────────────
 // Se o site publicado estiver com versão MAIS NOVA que esta aba, mostra uma faixa "clique p/ atualizar"
@@ -6174,7 +6174,13 @@ function _conferencia12(crFlat, cpFlat) {
   const TOLc = 1.00;                         // tolerância de reconciliação (R$ 1,00)
   const fech = [...new Set((typeof mesesFechados !== 'undefined' ? mesesFechados : []))].filter(Boolean);
   const isFech = m => fech.includes(m);
-  const _m = d => String(d || '').slice(0, 7);
+  const _m = d => {                          // mês 'YYYY-MM' aceitando Date (extrato vem como Date pós-carregarTudo) OU string ISO
+    if (!d) return '';
+    if (d instanceof Date) return isNaN(d) ? '' : (d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'));
+    const s = String(d);
+    if (/^\d{4}-\d{2}/.test(s)) return s.slice(0, 7);
+    const dd = new Date(s); return isNaN(dd) ? s.slice(0, 7) : (dd.getFullYear() + '-' + String(dd.getMonth() + 1).padStart(2, '0'));
+  };
   const _np = p => String(p == null ? '' : p).replace(/\.0+$/, '').trim();
   const _norm = s => String(s || '').trim().toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
   const cr = Array.isArray(crFlat) ? crFlat : [];

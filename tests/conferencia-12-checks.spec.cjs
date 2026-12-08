@@ -83,3 +83,38 @@ test('_conferencia12 check 3: duplicatas certas entram; parcelas-irmãs ficam fo
   expect(o.pend).toEqual(['2026-09:38912', '2026-09:40041', '2026-09:40669', '2026-10:40072', '2026-10:40765']);
   expect(errors, 'console limpo: ' + errors.join(' | ')).toEqual([]);
 });
+
+// Regressão (08/12): checks 1 e 2 liam o extrato por mês com _m(t.data). Como o extrato é carregado com data = Date
+// (carregarTudo), String(Date).slice(0,7) virava "Thu Jun" e o mês NUNCA batia → extrato somava 0,00 (alarme falso).
+// Este teste alimenta o extrato com DATE (igual à vida real) e exige que a reconciliação leia os valores (bate = verde).
+test('_conferencia12 checks 1/2: leem o extrato quando a data vem como Date (não some como 0,00)', async ({ page }) => {
+  const errors = trackErrors(page);
+  await installMock(page);
+  await page.goto('/index.html');
+  await page.waitForFunction(() => typeof _conferencia12 === 'function', { timeout: 45000 });
+
+  const o = await page.evaluate(() => {
+    mesesFechados = ['2026-06'];
+    crFechado = { '2026-06': [{ pedido: '1', valor_bruto: 100, recebido_liquido: 100, data_liquidacao: '2026-06-10' }] };
+    cpFechado = { '2026-06': [{ valor: 50, data_liquidacao: '2026-06-11' }] };
+    // extrato com data COMO DATE (é assim que carregarTudo deixa). Antes do fix, o mês não batia e dava 0,00.
+    extratoBancario = [
+      { id: 'x1', data: new Date('2026-06-10T12:00:00'), valor: 100 },   // crédito de cliente (ligado ao pedido)
+      { id: 'x2', data: new Date('2026-06-11T12:00:00'), valor: -50 },   // débito
+    ];
+    extratoLinks = { x1: { pedido: '1' } }; repasseLinks = {}; receitaLinks = {};
+    boletosAvulsos = []; recebimentosConsolidado = []; contasPagar = [];
+
+    const r = _conferencia12([], []);
+    const c1 = r.checks.find(c => c.n === 1), c2 = r.checks.find(c => c.n === 2);
+    return { c1cor: c1.cor, c2cor: c2.cor, c1obs: JSON.stringify(c1.achados), c2obs: JSON.stringify(c2.achados) };
+  });
+
+  // Com o extrato lido certo, foto CR 100 = crédito 100 e foto CP 50 = débito 50 → verde (sem diferença).
+  expect(o.c1cor, 'check 1 lê o extrato (não fica preso em 0,00)').toBe('verde');
+  expect(o.c2cor, 'check 2 lê o extrato (não fica preso em 0,00)').toBe('verde');
+  // Garantia explícita de que não voltou o falso "R$ 0,00":
+  expect(o.c1obs, 'check 1 não reporta extrato 0,00').not.toMatch(/extrato R\$ 0,00/);
+  expect(o.c2obs, 'check 2 não reporta extrato 0,00').not.toMatch(/extrato R\$ 0,00/);
+  expect(errors, 'console limpo: ' + errors.join(' | ')).toEqual([]);
+});
