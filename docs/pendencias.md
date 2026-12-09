@@ -6,7 +6,15 @@ sem "pode publicar"**; **toda gravação direta no banco → rodar "Atualizar Po
 (o automático só dispara por ação na tela); **backup antes de gravar**; **mostrar antes
 de publicar**; **teste automático junto**.
 
-## 27/11 (quinta) — ESTADO ATUAL
+## 30/11 (domingo) — ESTADO ATUAL
+
+**Selos no ar:** Gestão **v824/10-877**; Painel **BUILD 2026-11-25.8**.
+
+- **#188 (Vilma, J.C.M não, Mão de Obra) recriado no banco:** o pedido de compra #188 (pedcompra_1795782531326, R$1.264, Rk, MÃO DE OBRA, Babylook 1.120+Camiseta 144) estava "recebido" no compras mas SEM conta no contasPagar. Causa (confirmada pelo histórico de 27/11): a trava de mês fechado barrou o save do contasPagar porque o array continha a conta da Lucelma com vencimento em outubro (fechado) — o compras salvou (609→611), o contasPagar não (ficou 2016). Só o #188 se perdeu naquela manhã (2 órfãos de julho são antigos/não relacionados). Recriado por SQL (append com guarda anti-dup, _uid umx188vilma_rk1, venc 01/12/2026), contasPagar 2018→2019. Backups: privado.bkp_contaspagar_20261130 / _pre188 / _189.
+- **Parte 4 no ar (v824/10-877):** (A) a trava de mês fechado no saveData agora avisa que NADA da ação foi salvo, inclusive contas NOVAS (só a mensagem mudou, lógica igual); (B) o editor de conferência (salvarConferirPedido) renumera as parcelas (parc. 1/N…) em vez de copiar a descrição da 1ª — era o que fazia as 3 parcelas do #189 saírem todas "(parc. 1/2)". Teste compras-parcelas-aviso.spec.cjs. Gate 93/93.
+- **#189 (J.C.M, 3×R$1.347,50) corrigido no banco:** descrição das 3 parcelas 1/2→**1/3, 2/3, 3/3** (venc 30/11, 29/12, 28/01), só a descrição.
+
+## 27/11 (quinta)
 
 **Selos no ar:** Gestão **v822/10-875** (parte 2 prevenção Compras AINDA NÃO publicada, só local); Painel **BUILD 2026-11-25.8** (atualiza sozinho).
 
@@ -475,6 +483,21 @@ flatCR/Power BI = **263.251,05**; #40454=2.509,52, #40669=643,59, #40312=632,32,
 na tela; rendimento 2,30 mantido; **resgates em jun–set = 0 → fotos inalteradas**. 13/13 verde.
 FALTA: "pode publicar" (push dispara o gate). Export conciliado (banco) linha 4750 ainda
 mostra resgate como "Outras receitas" (fora do escopo pedido; avisar se quiser alinhar).
+
+## FILA — bug: editar pedido de compra recebido apaga conta PAGA
+**Regra a garantir:** editar um pedido de compra já recebido (ex.: corrigir a data de
+faturamento) **nunca** pode desfazer o pedido nem apagar conta a pagar PAGA.
+**Diagnóstico (09/12, sem corrigir ainda):** os fluxos de pedido de compra reconstroem as
+parcelas com `contasPagar = contasPagar.filter(c => c._compraPedidoId !== pedidoId)`
+(index.html linhas ~17586, ~17657, ~17703). Só o ramo de "conferir recebimento" (17586)
+recoloca as pagas (`pagasParc.forEach(p => contasPagar.push(p))`). O ramo de
+**reparcelamento** (`receberPedidoCompra`, 17657) e o **`desfazerPedidoCompra`** (17703)
+removem TODAS as contas do pedido, **incluindo as pagas**, e só repõem as novas em aberto
+(ou nenhuma). Foi o que apagou a conta paga do #181 (238,00, _uid umwl2k16a_9uz5ggh6) ao
+mexer na data de faturamento. **Correção futura:** todo ramo que filtra por `_compraPedidoId`
+deve preservar e recolocar as parcelas pagas (como o 17586 faz), e `desfazerPedidoCompra`
+não deve remover conta paga (cancelar, no máximo). Corrigido na mão o incidente #181/#204 em
+09/12 (conta paga restaurada no #204, 2 parcelas de 119 canceladas).
 
 ## Decisões fixas (combinadas)
 - Tolerância de arredondamento: **R$ 0,05** por lançamento.

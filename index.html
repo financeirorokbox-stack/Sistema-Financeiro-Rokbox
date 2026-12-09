@@ -571,7 +571,7 @@ async function _sbToken() {
 const EMPRESA_ID = 'rokbox_financeiro';
 
 // Versão visível no topo (ajuda a confirmar se o navegador pegou a última publicação)
-const APP_VERSION = 'v843/10-896';
+const APP_VERSION = 'v844/10-897';
 
 // ── AVISO DE VERSÃO NOVA + trava de salvar em ABA VELHA ───────────────────────────────────────
 // Se o site publicado estiver com versão MAIS NOVA que esta aba, mostra uma faixa "clique p/ atualizar"
@@ -17427,7 +17427,7 @@ function renderCompras() {
       <td class="cmpcol-frete" style="text-align:right">${ro ? fmtVal(c.frete || 0) : `<input class="inline-input" style="width:70px;text-align:right" value="${c.frete || ''}" placeholder="0,00" onchange="updateCompra('${c.id}','frete',this.value)">`}</td>
       <td class="cmpcol-desc" style="text-align:right">${ro ? fmtVal(c.desconto || 0) : `<input class="inline-input" style="width:70px;text-align:right" value="${c.desconto || ''}" placeholder="0,00" onchange="updateCompra('${c.id}','desconto',this.value)" title="Desconto do item — subtrai do total">`}</td>
       <td class="cmpcol-totalg" style="text-align:right"><strong>${fmtVal(totalCompra(c))}</strong></td>
-      <td class="cmpcol-datafat">${ro ? (c.dataFatur ? _toDateInput(new Date(c.dataFatur + 'T12:00:00')).split('-').reverse().join('/') : '—') : `<input type="date" class="inline-input" style="width:118px" value="${c.dataFatur || ''}" onchange="updateCompra('${c.id}','dataFatur',this.value)" title="Data de faturamento — o prazo das parcelas conta a partir dela">`}</td>
+      <td class="cmpcol-datafat"><input type="date" class="inline-input" style="width:118px" value="${c.dataFatur || ''}" onchange="updateCompra('${c.id}','dataFatur',this.value)" title="Data de faturamento — editável em qualquer etapa (inclusive recebido). Só grava a data; NÃO mexe nas parcelas já geradas."></td>
       <td class="cmpcol-colecao"><input class="inline-input" style="width:110px" list="cmp-col-list" value="${(c.colecao || '').replace(/"/g, '&quot;')}" placeholder="Coleção/PL/WL" onchange="setColecaoCompra('${c.id}',this.value)" title="A coleção pode ser editada em qualquer etapa. Se bater com uma coleção PL do cadastro, liga o código sozinho."><div style="margin-top:2px">${c.codColPL ? `<span class="badge" style="background:#e0e7ff;color:#3730a3;font-size:9px;cursor:pointer" onclick="abrirColecoesPL('${_escH(c.codColPL)}')" title="Coleção PL: ${_escH((_colPLporCodigo(c.codColPL) || {}).nome || '')} — clique pra ver no cadastro">🧷 ${_escH(c.codColPL)}</span>` : ((c.colecao && /^\s*(PL|WL)\b/i.test(c.colecao)) ? `<span class="badge" style="background:#fef3c7;color:#92400e;font-size:9px" title="Parece PL mas não está ligada a uma coleção do cadastro. Use a ferramenta Unificar ou escolha da lista.">PL sem código</span>` : '')}</div></td>
       <td class="cmpcol-cat"><input class="inline-input" style="width:105px" list="cmp-cat-list" value="${(c.categoria || '').replace(/"/g, '&quot;')}" onchange="updateCompra('${c.id}','categoria',this.value);renderCompras()" title="A categoria pode ser editada em qualquer etapa (inclusive conferido), pra o custo por categoria ficar certo"></td>
       <td class="cmpcol-solic">${ro ? (c.solicitante || '—') : `<input class="inline-input" style="width:90px" value="${(c.solicitante || '').replace(/"/g, '&quot;')}" placeholder="solicitante" onchange="updateCompra('${c.id}','solicitante',this.value)">`}</td>
@@ -17479,7 +17479,7 @@ function abrirConferirPedido(pedidoId) {
   const itens = compras.filter(c => c._pedidoId === pedidoId);
   if (!itens.length) { alert('Pedido não encontrado.'); return; }
   const forn = itens[0].fornecedor || '';
-  const parcelasConf = contasPagar.filter(c => c._compraPedidoId === pedidoId); // parcelas geradas p/ este pedido
+  const parcelasConf = contasPagar.filter(c => c._compraPedidoId === pedidoId && !c.cancelado); // parcelas geradas p/ este pedido (canceladas ficam fora do editor)
   const old = document.getElementById('conf-modal'); if (old) old.remove();
   const ov = document.createElement('div');
   ov.id = 'conf-modal';
@@ -17504,7 +17504,7 @@ function abrirConferirPedido(pedidoId) {
       <div style="font-weight:700;font-size:13px;margin-bottom:2px">📅 Parcelas (valor e vencimento)</div>
       <div style="font-size:11px;color:var(--muted);margin-bottom:8px">Mudou o prazo? Ajuste o <strong>valor</strong> e a <strong>data</strong>, ➕ acrescente ou ✕ remova parcelas. A soma tem que fechar com o total. (Parcela já paga fica travada.)</div>
       <div id="conf-parcelas">
-        ${parcelasConf.map(p => _confParcRowHTML(p.valor, _toDateInput(p.vencimento), !!p.pago)).join('')}
+        ${parcelasConf.map(p => { const conc = _contaConciliadaBanco(p); const fech = mesesFechados.includes(_ymDia(p.vencimento)); const trav = !!p.pago || conc || fech; const lbl = p.pago ? '✓ paga' : (conc ? '✓ conciliada' : (fech ? '🔒 mês fechado' : '')); return _confParcRowHTML(p.valor, _toDateInput(p.vencimento), trav, lbl); }).join('')}
       </div>
       <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;flex-wrap:wrap;gap:8px">
         <button class="btn ghost sm" onclick="_confAddParcela()">➕ Acrescentar parcela</button>
@@ -17521,12 +17521,12 @@ function abrirConferirPedido(pedidoId) {
   _confRecalc();
 }
 // Uma linha do editor de parcelas (valor + vencimento). pago=true trava e mostra "✓ paga".
-function _confParcRowHTML(valor, vencISO, pago) {
-  return `<div class="conf-parc-row" data-pago="${pago ? 1 : 0}" style="display:flex;align-items:center;gap:8px;margin-bottom:5px;flex-wrap:wrap">
+function _confParcRowHTML(valor, vencISO, travada, label) {
+  return `<div class="conf-parc-row" data-pago="${travada ? 1 : 0}" style="display:flex;align-items:center;gap:8px;margin-bottom:5px;flex-wrap:wrap">
     <span class="conf-parc-lbl" style="min-width:96px;font-size:12px;font-weight:600;color:var(--muted)">Parcela</span>
-    <input type="number" step="0.01" class="conf-pval inline-input" value="${(+valor || 0).toFixed(2)}" style="width:100px;text-align:right" ${pago ? 'disabled' : 'oninput="_confParcRecalc()"'} title="Valor da parcela">
-    <input type="date" class="conf-pvenc inline-input" value="${vencISO || ''}" style="width:150px" ${pago ? 'disabled' : ''} title="Vencimento">
-    ${pago ? '<span style="font-size:10px;color:var(--green)">✓ paga</span>' : `<button class="btn ghost sm" style="color:var(--red)" onclick="this.closest('.conf-parc-row').remove();_confParcRecalc()" title="Remover esta parcela">✕</button>`}
+    <input type="number" step="0.01" class="conf-pval inline-input" value="${(+valor || 0).toFixed(2)}" style="width:100px;text-align:right" ${travada ? 'disabled' : 'oninput="_confParcRecalc()"'} title="Valor da parcela">
+    <input type="date" class="conf-pvenc inline-input" value="${vencISO || ''}" style="width:150px" ${travada ? 'disabled' : ''} title="Vencimento">
+    ${travada ? `<span style="font-size:10px;color:var(--green)">${label || '🔒 travada'}</span>` : `<button class="btn ghost sm" style="color:var(--red)" onclick="this.closest('.conf-parc-row').remove();_confParcRecalc()" title="Remover esta parcela">✕</button>`}
   </div>`;
 }
 function _confAddParcela() {
@@ -17555,6 +17555,33 @@ function _confRecalc() {
   const tEl = document.getElementById('conf-total'); if (tEl) tEl.textContent = fmtVal(+tot.toFixed(2));
   try { _confParcRecalc(); } catch (e) {}
 }
+// ── PROTEÇÃO DAS CONTAS DO PEDIDO (Compras NUNCA apaga/altera conta paga ou conciliada) ──
+// Conta que Compras nunca pode remover nem alterar: paga, conciliada no banco, ou já cancelada.
+function _contaCompraProtegida(c) { return !!(c && (c.pago || c.cancelado || _contaConciliadaBanco(c))); }
+// PURO (não altera nada): calcula o reparcelamento de um pedido de compra.
+//  - "já pago" = soma SÓ das pagas OU conciliadas (canceladas não contam).
+//  - abertas não protegidas FORA de mês fechado = canceláveis (serão CANCELADAS, nunca removidas).
+//  - abertas EM mês fechado = mantidas (não mexe) + aviso.
+//  - saldo a parcelar = total − jápago − (abertas em mês fechado mantidas).
+//  - total < jápago → ok:false (não mexer nas parcelas), com aviso.
+function _compraReparcelarCalc(pedidoId, totalFinal) {
+  const doP = contasPagar.filter(c => c._compraPedidoId === pedidoId);
+  const avisos = [];
+  const ehPagaConc = c => !c.cancelado && (c.pago || _contaConciliadaBanco(c));
+  const jaPago = +doP.filter(ehPagaConc).reduce((s, c) => s + (+c.valor || 0), 0).toFixed(2);
+  const emFechado = c => mesesFechados.includes(_ymDia(c.vencimento));
+  const abertas = doP.filter(c => !c.cancelado && !c.pago && !_contaConciliadaBanco(c));
+  const mantidasFechadas = abertas.filter(emFechado);
+  const cancelaveis = abertas.filter(c => !emFechado(c));
+  const menorQuePago = totalFinal < jaPago - 0.005;
+  if (menorQuePago) avisos.push('O total (' + fmtVal(totalFinal) + ') ficou menor que o já pago (' + fmtVal(jaPago) + '). Não alterei as parcelas — confira.');
+  if (mantidasFechadas.length) avisos.push('Há ' + mantidasFechadas.length + ' parcela(s) em aberto em mês FECHADO — não alterei (use "Ajuste de mês fechado" se precisar).');
+  const coberto = +(jaPago + mantidasFechadas.reduce((s, c) => s + (+c.valor || 0), 0)).toFixed(2);
+  const saldo = menorQuePago ? 0 : +Math.max(0, +(totalFinal - coberto).toFixed(2)).toFixed(2);
+  return { ok: !menorQuePago, jaPago, coberto, saldo, avisos, cancelaveis, mantidasFechadas, template: doP.find(c => !c.cancelado) || doP[0] || null };
+}
+// Aplica os cancelamentos calculados: CANCELA (não remove) pela convenção do sistema.
+function _compraReparcelarCancelar(lista) { (lista || []).forEach(c => { c.cancelado = true; c.pago = false; c.dataPag = null; c.situacao = 'Cancelado'; }); }
 function salvarConferirPedido(pedidoId) {
   const itens = compras.filter(c => c._pedidoId === pedidoId);
   if (!itens.length) return;
@@ -17570,41 +17597,40 @@ function salvarConferirPedido(pedidoId) {
     c.custoTotal = +(q * (c.custoUnit || 0)).toFixed(2);
   });
   const totalFinal = +itens.reduce((s, c) => s + (c.custoTotal || 0) + (c.frete || 0) - (c.desconto || 0), 0).toFixed(2);
-  // PARCELAS reconstruídas a partir do EDITOR (valor + vencimento, com ➕/✕). Pagas ficam INTACTAS.
+  // PARCELAS: pagas/conciliadas ficam INTACTAS; as abertas substituídas são CANCELADAS (nunca removidas);
+  // as novas cobrem SÓ o saldo (total − já pago − abertas em mês fechado). Parcela em mês fechado não é tocada.
   const rowsParc = [...document.querySelectorAll('#conf-parcelas .conf-parc-row')];
-  const todasParc = contasPagar.filter(c => c._compraPedidoId === pedidoId);
-  const pagasParc = todasParc.filter(c => c.pago);
-  const template = todasParc[0] || null;
+  const calc = _compraReparcelarCalc(pedidoId, totalFinal);
+  const template = calc.template;
+  if (!calc.ok) { alert('⚠ ' + calc.avisos.join('\n')); return; } // total < já pago: não mexe em nada
   if (rowsParc.length && template) {
     const editaveis = rowsParc.filter(r => r.dataset.pago !== '1').map(r => ({
       valor: +(num(r.querySelector('.conf-pval')?.value || 0)).toFixed(2),
       venc: r.querySelector('.conf-pvenc')?.value || ''
     })).filter(p => p.valor > 0.005 || p.venc);
     const somaEdit = +editaveis.reduce((s, p) => s + p.valor, 0).toFixed(2);
-    const alvoNaoPago = +(totalFinal - pagasParc.reduce((s, c) => s + (c.valor || 0), 0)).toFixed(2);
-    if (Math.abs(somaEdit - alvoNaoPago) > 0.01 && !confirm(`A soma das parcelas (${fmtVal(somaEdit)}) está diferente do total a pagar (${fmtVal(alvoNaoPago)}).\n\nSalvar assim mesmo?`)) return;
-    contasPagar = contasPagar.filter(c => c._compraPedidoId !== pedidoId); // tira as deste pedido
-    pagasParc.forEach(p => contasPagar.push(p));                          // recoloca as pagas, sem tocar
-    // Renumera as parcelas (parc. 1/N, 2/N…) em vez de copiar a descrição da 1ª (senão todas saíam "1/2").
+    if (Math.abs(somaEdit - calc.saldo) > 0.01 && !confirm(`A soma das parcelas em aberto (${fmtVal(somaEdit)}) está diferente do saldo a parcelar (${fmtVal(calc.saldo)}).\n\nSalvar assim mesmo?`)) return;
+    _compraReparcelarCancelar(calc.cancelaveis); // CANCELA (não remove) as abertas substituídas
+    // Numeração contínua: protegidas (pagas/conciliadas/mês fechado) + as novas.
     const _numPed = (itens[0] && itens[0]._pedidoNum) || '';
     const _colecoes = [...new Set(itens.map(c => c.colecao).filter(Boolean))].join(', ');
-    const _nPag = pagasParc.length, _nTot = _nPag + editaveis.length;
+    const _nProt = contasPagar.filter(c => c._compraPedidoId === pedidoId && !c.cancelado && (c.pago || _contaConciliadaBanco(c) || mesesFechados.includes(_ymDia(c.vencimento)))).length;
+    const _nTot = _nProt + editaveis.length;
     const { grupos: _grpR, total: _totR } = _gruposRateioCompra(itens);
-    const _catR = _catPrincipalCompra(_grpR, template.categoria || '');
+    const _catR = _catPrincipalCompra(_grpR, (template && template.categoria) || '');
     editaveis.forEach((p, k) => contasPagar.push({
-      numero: '', fornecedor: template.fornecedor || forn,
-      descricao: _numPed ? descricaoPedidoCompra(_numPed, _colecoes, _nPag + k, _nTot) : (template.descricao || ('Pedido ' + forn)),
-      categoria: _catR || template.categoria || '', observacao: template.observacao || '', empresa: template.empresa || '',
-      rateio: _rateioParcelaCompra(_grpR, _totR, p.valor), vencimento: p.venc ? new Date(p.venc + 'T12:00:00') : (template.vencimento || null),
+      numero: '', fornecedor: (template && template.fornecedor) || forn,
+      descricao: _numPed ? descricaoPedidoCompra(_numPed, _colecoes, _nProt + k, _nTot) : ((template && template.descricao) || ('Pedido ' + forn)),
+      categoria: _catR || (template && template.categoria) || '', observacao: (template && template.observacao) || '', empresa: (template && template.empresa) || '',
+      rateio: _rateioParcelaCompra(_grpR, _totR, p.valor), vencimento: p.venc ? new Date(p.venc + 'T12:00:00') : ((template && template.vencimento) || null),
       dataPag: null, valor: p.valor, situacao: 'Em Aberto', pago: false, _compraPedidoId: pedidoId
     }));
-  } else if (pagasParc.length && Math.abs(totalFinal - todasParc.reduce((s, c) => s + (c.valor || 0), 0)) > 0.01) {
-    alert('⚠ Há parcela(s) já PAGAS neste pedido — não mexi nos valores. Ajuste no Contas a Pagar se precisar.');
+    if (calc.avisos.length) alert('ℹ ' + calc.avisos.join('\n'));
   }
-  // Grava o nº da NF nas parcelas EM ABERTO (sufixo /1,/2… quando há mais de uma). Pagas não são re-chaveadas.
+  // Grava o nº da NF SÓ nas parcelas EM ABERTO não protegidas (sufixo /1,/2…). Pagas/conciliadas/canceladas não são re-chaveadas.
   if (nfTxt) {
-    const parcs = contasPagar.filter(c => c._compraPedidoId === pedidoId);
-    parcs.forEach((c, k) => { if (c.pago) return; const antes = chaveContaPagar(c); c.numero = parcs.length > 1 ? `${nfTxt}/${k + 1}` : nfTxt; const depois = chaveContaPagar(c); if (depois !== antes) { try { _remapChaveConta(antes, depois); } catch (e) {} } });
+    const parcs = contasPagar.filter(c => c._compraPedidoId === pedidoId && !c.cancelado && !c.pago && !_contaConciliadaBanco(c));
+    parcs.forEach((c, k) => { const antes = chaveContaPagar(c); c.numero = parcs.length > 1 ? `${nfTxt}/${k + 1}` : nfTxt; const depois = chaveContaPagar(c); if (depois !== antes) { try { _remapChaveConta(antes, depois); } catch (e) {} } });
   }
   itens.forEach(c => { c.status = 'recebido'; c.nfNumero = nfTxt; _marcarStatusEm(c); });
   saveData('compras', compras); saveData('contasPagar', contasPagar);
@@ -17619,9 +17645,9 @@ function receberPedidoCompra(pedidoId) {
   const itens = compras.filter(c => c._pedidoId === pedidoId);
   if (!itens.length) { alert('Pedido não encontrado.'); return; }
   let parc = contasPagar.filter(c => c._compraPedidoId === pedidoId);
-  const totalAtual = +parc.reduce((s, c) => s + (c.valor || 0), 0).toFixed(2);
+  const totalAtual = +parc.filter(c => !c.cancelado).reduce((s, c) => s + (c.valor || 0), 0).toFixed(2);
   const forn = itens[0].fornecedor || '';
-  const pagas = parc.filter(c => c.pago).length;
+  const pagas = parc.filter(c => !c.cancelado && (c.pago || _contaConciliadaBanco(c))).length; // protegidas: paga OU conciliada
   const parseNum = s => { const t = String(s || '').trim(); if (!t) return null; const n = t.includes(',') ? parseFloat(t.replace(/\./g, '').replace(',', '.')) : parseFloat(t.replace(/\s/g, '')); return isNaN(n) ? null : n; };
   const toISO = s => { s = String(s || '').trim(); if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s; const m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/); return m ? `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}` : s; };
   // 1) Nº da NF
@@ -17648,13 +17674,14 @@ function receberPedidoCompra(pedidoId) {
         const dt = new Date(dfISO + 'T12:00:00');
         if (isNaN(dt)) { alert('Data inválida — mantive as parcelas atuais.'); }
         else {
-          const modelo = parc[0] || {};
+          const _calc = _compraReparcelarCalc(pedidoId, totalFinal);
+          const modelo = _calc.template || parc[0] || {};
           const colecoes = [...new Set(itens.map(c => c.colecao).filter(Boolean))].join(', ');
           const numPed = itens[0]._pedidoNum || '';
-          const novas = gerarParcelasCondicao({ dias }, totalFinal, dt);
-          if (!_ajustarVencsMesFechado(novas)) { alert('Reparcelamento cancelado — mantive as parcelas atuais.'); }
+          const novas = _calc.saldo > 0.005 ? gerarParcelasCondicao({ dias }, _calc.saldo, dt) : [];
+          if (novas.length && !_ajustarVencsMesFechado(novas)) { alert('Reparcelamento cancelado — mantive as parcelas atuais.'); }
           else {
-          contasPagar = contasPagar.filter(c => c._compraPedidoId !== pedidoId);
+          _compraReparcelarCancelar(_calc.cancelaveis); // CANCELA (não remove) as abertas substituídas; pagas/conciliadas/mês fechado ficam
           const { grupos: _grpR, total: _totR } = _gruposRateioCompra(itens);
           const _catR = _catPrincipalCompra(_grpR, modelo.categoria || 'PEDIDOS');
           novas.forEach((p, k) => contasPagar.push({
@@ -17664,22 +17691,28 @@ function receberPedidoCompra(pedidoId) {
             empresa: modelo.empresa || '', rateio: _rateioParcelaCompra(_grpR, _totR, p.valor), vencimento: p.venc, dataPag: null, valor: p.valor, situacao: 'Em Aberto', pago: false, _compraPedidoId: pedidoId
           }));
           itens.forEach(c => { c.condicaoId = ''; c.dataFatur = dfISO; });
+          if (_calc.avisos.length) alert('ℹ ' + _calc.avisos.join('\n'));
           reparcelou = true;
           }
         }
       }
     }
   }
-  // Se não reparcelou mas o valor mudou, redistribui proporcionalmente nas parcelas em aberto
+  // Se não reparcelou mas o valor mudou, redistribui proporcionalmente SÓ nas abertas não protegidas
+  // (nunca em paga/conciliada/mês fechado). O saldo = total − já pago − abertas em mês fechado.
   if (!reparcelou && !pagas && Math.abs(totalFinal - totalAtual) > 0.01) {
+    const _c = _compraReparcelarCalc(pedidoId, totalFinal); // não cancela nada aqui; só mede saldo/avisos
+    const ajust = parc.filter(c => !c.cancelado && !c.pago && !_contaConciliadaBanco(c) && !mesesFechados.includes(_ymDia(c.vencimento)));
+    const baseAtual = +ajust.reduce((s, c) => s + (+c.valor || 0), 0).toFixed(2) || 1;
     let acum = 0;
-    parc.forEach((c, k) => { let v = +(totalFinal * ((c.valor || 0) / totalAtual)).toFixed(2); if (k === parc.length - 1) v = +(totalFinal - acum).toFixed(2); acum += v; c.valor = v; });
+    ajust.forEach((c, k) => { let v = +(_c.saldo * ((c.valor || 0) / baseAtual)).toFixed(2); if (k === ajust.length - 1) v = +(_c.saldo - acum).toFixed(2); acum += v; c.valor = v; });
+    if (_c.avisos.length) alert('ℹ ' + _c.avisos.join('\n'));
   }
   // Grava o nº da NF nas parcelas. Se há MAIS de uma parcela, cada uma leva um sufixo (/1, /2…)
   // pra o número ficar ÚNICO — senão elas colidem na conciliação (o mesmo nº = "a mesma conta"
   // pro banco, e conciliar uma travava as outras). Mantém a conciliação já feita (remapeia a chave).
   if (nfTxt) {
-    const parcs = contasPagar.filter(c => c._compraPedidoId === pedidoId);
+    const parcs = contasPagar.filter(c => c._compraPedidoId === pedidoId && !c.cancelado && !c.pago && !_contaConciliadaBanco(c));
     parcs.forEach((c, k) => {
       const antes = chaveContaPagar(c);
       c.numero = parcs.length > 1 ? `${nfTxt}/${k + 1}` : nfTxt;
@@ -17690,19 +17723,30 @@ function receberPedidoCompra(pedidoId) {
   itens.forEach(c => { c.status = 'recebido'; c.nfNumero = nfTxt; _marcarStatusEm(c); });
   saveData('contasPagar', contasPagar); saveData('compras', compras);
   renderCompras();
-  const nParc = contasPagar.filter(c => c._compraPedidoId === pedidoId).length;
+  const nParc = contasPagar.filter(c => c._compraPedidoId === pedidoId && !c.cancelado).length;
   alert(`✓ Pedido de "${forn}" marcado como RECEBIDO.${nfTxt ? '\nNF ' + nfTxt : ''}\n${nParc} parcela(s) · total ${fmtVal(totalFinal)} no Contas a Pagar${reparcelou ? ' (reparcelado)' : ''}.`);
 }
-// Desfaz um pedido: remove as parcelas EM ABERTO geradas e volta os itens p/ aprovado.
+// Desfaz um pedido: CANCELA (não remove) as parcelas em aberto e volta os itens p/ aprovado.
+// BLOQUEIA se o pedido tiver conta paga ou conciliada (Compras nunca apaga/desfaz essas).
 function desfazerPedidoCompra(pedidoId) {
   if (!pedidoId) return;
   const parc = contasPagar.filter(c => c._compraPedidoId === pedidoId);
-  const pagas = parc.filter(c => c.pago).length;
-  if (pagas) { if (!confirm(`⚠ ${pagas} parcela(s) desse pedido já estão PAGAS. Desfazer mesmo assim vai REMOVER todas as parcelas do pedido. Continuar?`)) return; }
-  else if (!confirm('Desfazer o pedido? Remove as parcelas em aberto do Contas a Pagar e volta os itens para APROVADO.')) return;
-  contasPagar = contasPagar.filter(c => c._compraPedidoId !== pedidoId);
+  const protegidas = parc.filter(c => !c.cancelado && (c.pago || _contaConciliadaBanco(c)));
+  if (protegidas.length) {
+    const q = protegidas[0];
+    const quando = q.dataPag ? fmtDate(q.dataPag) : (q.vencimento ? fmtDate(q.vencimento) : '');
+    alert('⚠ Este pedido tem conta paga/conciliada' + (quando ? ' em ' + quando : '') + '.\n\nNão dá para desfazer; corrija o pedido sem desfazer, ou fale com a Elaine.');
+    return;
+  }
+  const abertas = parc.filter(c => !c.cancelado);
+  const emFechado = c => mesesFechados.includes(_ymDia(c.vencimento));
+  const mantidasFechadas = abertas.filter(emFechado);
+  const cancelaveis = abertas.filter(c => !emFechado(c));
+  if (!confirm('Desfazer o pedido? As parcelas em aberto são CANCELADAS (ficam no histórico, não somem) e os itens voltam para APROVADO.')) return;
+  _compraReparcelarCancelar(cancelaveis);
   compras.forEach(c => { if (c._pedidoId === pedidoId) { c.status = 'aprovado'; delete c._pedidoId; _marcarStatusEm(c); } });
   saveData('contasPagar', contasPagar); saveData('compras', compras);
+  if (mantidasFechadas.length) alert('ℹ Há ' + mantidasFechadas.length + ' parcela(s) em aberto em mês FECHADO — não cancelei. Use "Ajuste de mês fechado" se precisar.');
   renderCompras();
 }
 function importarCompras(wb) {
@@ -17907,6 +17951,10 @@ function updateCompra(id, field, value) {
   else if (field === 'custoTotal' || field === 'frete' || field === 'desconto') { c[field] = num(value); }
   else { c[field] = value; semRerender = true; } // data/texto: salva sem recarregar (não perde o foco no meio da digitação)
   saveData('compras', compras);
+  // Editar a data de faturamento de item JÁ em pedido/recebido só grava o campo — não desfaz, não refaz parcelas.
+  if (field === 'dataFatur' && c._pedidoId && (c.status === 'pedido' || c.status === 'recebido')) {
+    alert('ℹ Data de faturamento atualizada. Os vencimentos das parcelas NÃO foram alterados — se precisar mudar os prazos, use 📄 Conferir e reparcele.');
+  }
   if (!semRerender) renderCompras();
 }
 function setStatusCompra(id, st) { const c = compras.find(x => x.id === id); if (!c) return; c.status = st; _marcarStatusEm(c); saveData('compras', compras); renderCompras(); }
