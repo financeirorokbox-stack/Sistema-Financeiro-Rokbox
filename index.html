@@ -571,7 +571,7 @@ async function _sbToken() {
 const EMPRESA_ID = 'rokbox_financeiro';
 
 // Versão visível no topo (ajuda a confirmar se o navegador pegou a última publicação)
-const APP_VERSION = 'v845/10-898';
+const APP_VERSION = 'v846/10-899';
 
 // ── AVISO DE VERSÃO NOVA + trava de salvar em ABA VELHA ───────────────────────────────────────
 // Se o site publicado estiver com versão MAIS NOVA que esta aba, mostra uma faixa "clique p/ atualizar"
@@ -7332,7 +7332,8 @@ function addRecorrencia() {
 function recMesAnoHTML(id, campo, value) {
   const [a, m] = String(value || '').split('-');
   const meses = ['01','02','03','04','05','06','07','08','09','10','11','12'];
-  const anos = [2025, 2026, 2027, 2028, 2029];
+  const _anoFim = Math.max(2035, new Date().getFullYear() + 10);
+  const anos = []; for (let y = 2025; y <= _anoFim; y++) anos.push(y);
   const st = 'padding:5px 4px;border:1px solid var(--border);border-radius:7px;font-size:12px;background:var(--surface)';
   const optM = '<option value="">mês</option>' + meses.map((mm, i) => `<option value="${mm}" ${mm === m ? 'selected' : ''}>${MESES[i].slice(0, 3)}</option>`).join('');
   const optA = '<option value="">ano</option>' + anos.map(y => `<option value="${y}" ${String(y) === a ? 'selected' : ''}>${y}</option>`).join('');
@@ -7375,6 +7376,8 @@ function updateRecorrencia(id, field, value) {
   else r[field] = value;
   saveData('recorrencias', recorrencias);
   renderPagar();
+  // Ao mudar o VALOR, se houver conta em aberto com valor diferente, oferece aplicar (quadro na tela).
+  if (field === 'valor' && _recQtdDif(id) > 0) abrirAplicarValorRec(id);
 }
 function removeRecorrencia(id) {
   const r = recorrencias.find(x => x.id === id); if (!r) return;
@@ -7411,6 +7414,83 @@ function gerarRecorrencias() {
   saveData('contasPagar', contasPagar);
   renderPagar();
   alert(`✓ ${criadas} conta(s) gerada(s)${jaExistiam ? ` · ${jaExistiam} já existiam (não dupliquei)` : ''}${emFechado ? ` · ${emFechado} pulada(s) por mês fechado 🔒` : ''}${semPeriodo ? ` · ${semPeriodo} recorrência(s) sem período (preencha De/Até)` : ''}.`);
+}
+// ── Aplicar o valor da recorrência às contas EM ABERTO já geradas ───────────────────────────────
+// Mês de uma conta gerada (sempre tem _recMes 'AAAA-MM'; cai no vencimento se faltar).
+function _ymRec(c) { return c._recMes || _ymDia(c.vencimento); }
+// Contas ELEGÍVEIS de uma recorrência: em aberto, NÃO conciliadas, NÃO canceladas e FORA de mês fechado.
+// Nunca inclui paga/conciliada/cancelada/mês fechado (protegidas), mesmo que o usuário peça.
+function _recElegiveis(id) {
+  const r = recorrencias.find(x => x.id === id);
+  if (!r) return { r: null, contas: [] };
+  const contas = contasPagar.filter(c => c._recorrenciaId === id
+    && !c.pago && !c.cancelado
+    && !mesesFechados.includes(_ymRec(c))
+    && !(typeof _contaConciliadaBanco === 'function' && _contaConciliadaBanco(c)));
+  return { r, contas };
+}
+// Quantas elegíveis estão com valor DIFERENTE do valor atual da recorrência (controla o botão 💲).
+function _recQtdDif(id) {
+  const { r, contas } = _recElegiveis(id);
+  if (!r) return 0;
+  const v = +(+r.valor || 0).toFixed(2);
+  return contas.filter(c => +(+c.valor || 0).toFixed(2) !== v).length;
+}
+let _recAplicarId = null;
+// Quadro na tela (sem prompt): escolher a partir de qual mês → Aplicar / Cancelar.
+function abrirAplicarValorRec(id) {
+  const { r, contas } = _recElegiveis(id);
+  if (!r) return;
+  if (!contas.length) { alert('Não há conta EM ABERTO (fora de mês fechado, não conciliada, não cancelada) para atualizar nesta recorrência.'); return; }
+  const meses = [...new Set(contas.map(_ymRec))].sort();
+  const mesAtual = new Date().toISOString().slice(0, 7);
+  const def = meses.find(m => m >= mesAtual) || meses[0]; // padrão: próximo mês em aberto
+  _recAplicarId = id;
+  const vNovo = +(+r.valor || 0);
+  const optM = meses.map(m => `<option value="${m}" ${m === def ? 'selected' : ''}>${m.split('-').reverse().join('/')}</option>`).join('');
+  const ov = document.createElement('div'); ov.id = 'rec-aplicar-ov';
+  ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:2147483646;display:flex;align-items:center;justify-content:center';
+  ov.innerHTML = `<div style="background:var(--surface);color:var(--text);max-width:470px;width:92%;border-radius:12px;padding:18px 20px;box-shadow:0 10px 40px rgba(0,0,0,.4)">
+    <div style="font-weight:800;font-size:15px;margin-bottom:6px">💲 Aplicar valor às contas em aberto</div>
+    <div style="font-size:13px;color:var(--muted);margin-bottom:12px">${_escH(r.fornecedor || 'Recorrência')} — valor da recorrência <strong>${fmtVal(vNovo)}</strong>.<br>Só mexe em contas EM ABERTO, não conciliadas, não canceladas e fora de mês fechado.</div>
+    <label style="font-size:13px;font-weight:700">A partir de qual mês?</label><br>
+    <select id="rec-aplicar-mes" style="margin-top:6px;padding:6px 8px;border:1px solid var(--border);border-radius:8px;font-size:13px;background:var(--surface);color:var(--text)" onchange="_recAplicarPreview()">${optM}</select>
+    <div id="rec-aplicar-preview" style="font-size:13px;margin:12px 0;padding:10px;background:var(--bg);border-radius:8px;line-height:1.5"></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:6px">
+      <button class="btn ghost sm" onclick="_recAplicarFechar()">Cancelar</button>
+      <button class="btn primary sm" onclick="_recAplicarConfirmar()">Aplicar</button>
+    </div>
+  </div>`;
+  ov.addEventListener('click', e => { if (e.target === ov) _recAplicarFechar(); });
+  document.body.appendChild(ov);
+  _recAplicarPreview();
+}
+function _recAplicarFechar() { const ov = document.getElementById('rec-aplicar-ov'); if (ov) ov.remove(); _recAplicarId = null; }
+function _recAplicarPreview() {
+  const id = _recAplicarId; if (!id) return;
+  const { r, contas } = _recElegiveis(id); if (!r) return;
+  const mes = (document.getElementById('rec-aplicar-mes') || {}).value || '';
+  const vNovo = +(+r.valor || 0).toFixed(2);
+  const alvo = contas.filter(c => _ymRec(c) >= mes);
+  const mudam = alvo.filter(c => +(+c.valor || 0).toFixed(2) !== vNovo);
+  const mm = [...new Set(alvo.map(_ymRec))].sort();
+  const faixa = mm.length ? (mm[0].split('-').reverse().join('/') + (mm.length > 1 ? ' a ' + mm[mm.length - 1].split('-').reverse().join('/') : '')) : '—';
+  const atuais = [...new Set(mudam.map(c => fmtVal(+c.valor || 0)))];
+  const el = document.getElementById('rec-aplicar-preview'); if (!el) return;
+  el.innerHTML = `Vão mudar <strong>${mudam.length}</strong> de ${alvo.length} conta(s) em aberto · meses <strong>${faixa}</strong><br>de ${atuais.length ? atuais.join(', ') : '—'} → <strong>${fmtVal(vNovo)}</strong>`;
+}
+function _recAplicarConfirmar() {
+  const id = _recAplicarId; if (!id) return;
+  const { r, contas } = _recElegiveis(id); if (!r) return;
+  const mes = (document.getElementById('rec-aplicar-mes') || {}).value || '';
+  const vNovo = +(+r.valor || 0).toFixed(2);
+  const mudam = contas.filter(c => _ymRec(c) >= mes && +(+c.valor || 0).toFixed(2) !== vNovo);
+  if (!mudam.length) { alert('Nenhuma conta a partir desse mês precisa mudar (já estão com o valor atual).'); return; }
+  mudam.forEach(c => { c.valor = vNovo; });
+  _recAplicarFechar();
+  saveData('contasPagar', contasPagar); // a trava de mês fechado do saveData é a 2ª camada
+  renderPagar();
+  alert(`✓ ${mudam.length} conta(s) em aberto atualizada(s) para ${fmtVal(vNovo)}.`);
 }
 // Colunas mostráveis/ocultáveis da tabela de Contas a Pagar.
 const CP_COLS = [['vencimento','Vencimento'],['competencia','Competência'],['status','Status'],['empresa','Empresa'],['banco','Banco'],['fornecedor','Fornecedor'],['categoria','Categoria'],['valor','Valor'],['rateio','Rateio'],['pagamento','Liquidação'],['historico','Histórico']];
@@ -8347,7 +8427,7 @@ function renderPagar() {
         <div class="table-wrap" style="margin-bottom:10px"><table style="white-space:nowrap"><thead><tr>
           <th>Ativa</th><th>Fornecedor</th><th>Categoria</th><th>Empresa</th><th>Histórico</th><th style="text-align:right">Valor</th><th>Dia venc.</th><th>De</th><th>Até</th><th>Geradas</th><th></th>
         </tr></thead><tbody>
-        ${recorrencias.length ? recorrencias.map(r=>{ const ger = contasPagar.filter(c=>c._recorrenciaId===r.id).sort((a,b)=>(a.vencimento||0)-(b.vencimento||0)); const nGer = ger.length; const _histAberto = _recHistAberto===r.id;
+        ${recorrencias.length ? recorrencias.map(r=>{ const ger = contasPagar.filter(c=>c._recorrenciaId===r.id).sort((a,b)=>(a.vencimento||0)-(b.vencimento||0)); const nGer = ger.length; const _histAberto = _recHistAberto===r.id; const nDif = _recQtdDif(r.id);
           const histRow = _histAberto ? `<tr><td colspan="11" style="background:var(--bg);padding:8px 12px">
             ${ger.length ? `<div style="font-size:12px;font-weight:700;margin-bottom:6px">📜 Histórico — ${(r.fornecedor||'conta fixa').replace(/</g,'&lt;')}</div>
             <table style="width:auto;font-size:11.5px;white-space:nowrap"><thead><tr><th style="text-align:left">Vencimento</th><th style="text-align:right">Valor</th><th>Status</th><th style="text-align:left">Pago em</th></tr></thead><tbody>
@@ -8366,7 +8446,7 @@ function renderPagar() {
           <td>${recMesAnoHTML(r.id,'mesIni',r.mesIni)}</td>
           <td>${recMesAnoHTML(r.id,'mesFim',r.mesFim)}</td>
           <td style="text-align:center">${nGer ? `<button class="btn ghost sm" style="font-size:11px;padding:2px 8px" onclick="toggleRecHist('${r.id}')" title="Ver o histórico dos meses gerados">${nGer} ${_histAberto?'▾':'▸'}</button>` : '<span style="font-size:11px;color:var(--muted)">—</span>'}</td>
-          <td><a href="#" onclick="removeRecorrencia('${r.id}');return false" style="color:var(--red);text-decoration:none;font-weight:700" title="Remover recorrência">✕</a></td>
+          <td style="white-space:nowrap">${nDif > 0 ? `<a href="#" onclick="abrirAplicarValorRec('${r.id}');return false" style="color:var(--green);text-decoration:none;font-weight:700;margin-right:10px" title="${nDif} conta(s) em aberto com valor diferente — aplicar o valor da recorrência">💲 ${nDif}</a>` : ''}<a href="#" onclick="removeRecorrencia('${r.id}');return false" style="color:var(--red);text-decoration:none;font-weight:700" title="Remover recorrência">✕</a></td>
         </tr>${histRow}`; }).join('') : '<tr><td colspan="11" style="color:var(--muted);font-size:12px">Nenhuma recorrência. Cadastre uma abaixo.</td></tr>'}
         </tbody></table></div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:12px">
