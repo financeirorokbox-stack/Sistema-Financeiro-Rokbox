@@ -571,7 +571,7 @@ async function _sbToken() {
 const EMPRESA_ID = 'rokbox_financeiro';
 
 // Versão visível no topo (ajuda a confirmar se o navegador pegou a última publicação)
-const APP_VERSION = 'v844/10-897';
+const APP_VERSION = 'v845/10-898';
 
 // ── AVISO DE VERSÃO NOVA + trava de salvar em ABA VELHA ───────────────────────────────────────
 // Se o site publicado estiver com versão MAIS NOVA que esta aba, mostra uma faixa "clique p/ atualizar"
@@ -17148,7 +17148,7 @@ function setColecaoCompra(id, value) {
   const e = _colPLcasaNome(value);
   if (e) c.codColPL = e.codigo; else if (!value || !/^\s*(PL|WL)\b/i.test(value)) delete c.codColPL;
   try { saveData('compras', compras); } catch (ex) {}
-  renderCompras();
+  _cmpAtualizaLinha(id); // atualiza o selo da coleção na linha, sem redesenhar a tabela (não perde o foco)
 }
 function fecharColecoesPL() { const m = document.getElementById('colpl-modal'); if (m) m.style.display = 'none'; }
 function _salvarColecoesPL() { try { saveData('colecoesPL', colecoesPL); } catch (e) {} }
@@ -17399,7 +17399,7 @@ function renderCompras() {
       <span style="color:var(--muted)">👁 Colunas:</span>
       ${CMP_COLS.map(([k,lbl])=>{ const oc=cmpColsOcultas.includes(k); return `<span onclick="toggleCmpCol('${k}')" title="${oc?'Mostrar':'Ocultar'} ${lbl}" style="cursor:pointer;padding:2px 9px;border-radius:11px;user-select:none;${oc?'opacity:.5;text-decoration:line-through;background:var(--bg);border:1px solid var(--border)':'background:var(--accent);color:#fff;border:1px solid var(--accent)'}">${lbl}</span>`; }).join('')}
       <span style="flex:1"></span>
-      <span style="color:var(--muted)">${vis.length} item(ns) · qtd <strong>${_fmtQtd(somaQtdVis)}</strong> · total <strong>${fmtVal(somaVis)}</strong></span>
+      <span id="cmp-footer-soma" style="color:var(--muted)">${vis.length} item(ns) · qtd <strong>${_fmtQtd(somaQtdVis)}</strong> · total <strong>${fmtVal(somaVis)}</strong></span>
     </div>
     <style>
       .cmp-tbl{font-size:11px;white-space:nowrap;border-collapse:collapse}
@@ -17412,11 +17412,11 @@ function renderCompras() {
     <div class="table-wrap"><table class="cmp-tbl"><thead><tr>
       <th style="text-align:center"><input type="checkbox" onclick="toggleCompraSelTodos(this.checked)" title="Marcar/desmarcar todos os pendentes"></th><th class="cmpcol-data">Data</th><th class="cmpcol-forn">Fornecedor</th><th class="cmpcol-emp">Empresa</th><th class="cmpcol-insumo">Insumo</th><th class="cmpcol-un">Un</th><th class="cmpcol-qtd" style="text-align:right">Qtd</th><th class="cmpcol-consumo" style="text-align:right" title="Consumo total do produto (informativo, vem da planilha)">Consumo tot.</th><th class="cmpcol-estoque" style="text-align:right" title="Estoque (informativo, vem da planilha)">Estoque</th><th class="cmpcol-custou" style="text-align:right">Custo un.</th><th class="cmpcol-total" style="text-align:right">Total</th><th class="cmpcol-frete" style="text-align:right">Frete</th><th class="cmpcol-desc" style="text-align:right">Desc.</th><th class="cmpcol-totalg" style="text-align:right">Total geral</th><th class="cmpcol-datafat">Data Fatur.</th><th class="cmpcol-colecao">Coleção/PL/WL</th><th class="cmpcol-cat">Categoria</th><th class="cmpcol-solic">Solicitante</th><th class="cmpcol-status">Status</th><th>Ações</th>
     </tr></thead><tbody>
-    ${vis.map(c => { const st = c.status || 'pendente'; const ro = st === 'pedido' || st === 'recebido'; return `<tr${st === 'rejeitado' ? ' style="opacity:.5"' : ''}>
+    ${vis.map(c => { const st = c.status || 'pendente'; const ro = st === 'pedido' || st === 'recebido'; return `<tr data-cmpid="${c.id}"${st === 'rejeitado' ? ' style="opacity:.5"' : ''}>
       <td style="text-align:center">${st === 'pendente' ? `<input type="checkbox" class="cmp-selbox" data-id="${c.id}" ${comprasSel.has(c.id) ? 'checked' : ''} onchange="toggleCompraSel('${c.id}',this.checked)">` : ''}</td>
       <td class="cmpcol-data">${_fmtDataCell(c.dataSolic)}</td>
       <td class="cmpcol-forn">${ro ? `<div class="cmp-ell" style="max-width:140px;font-weight:700" title="${(c.fornecedor || '').replace(/"/g, '&quot;')}">${c.fornecedor || '—'}</div>` : `<input class="inline-input" style="width:120px" list="cmp-forn-list" value="${(c.fornecedor || '').replace(/"/g, '&quot;')}" onchange="updateCompra('${c.id}','fornecedor',this.value)">`}</td>
-      <td class="cmpcol-emp">${ro ? (c.empresa ? `<span class="badge info">${c.empresa}</span>` : '—') : `<select class="inline-input" style="width:90px" onchange="updateCompra('${c.id}','empresa',this.value);renderCompras()"><option value="">—</option>${empresasCadastro.map(e => `<option value="${e.replace(/"/g, '&quot;')}" ${e === c.empresa ? 'selected' : ''}>${e}</option>`).join('')}</select>`}</td>
+      <td class="cmpcol-emp">${ro ? (c.empresa ? `<span class="badge info">${c.empresa}</span>` : '—') : `<select class="inline-input" style="width:90px" onchange="updateCompra('${c.id}','empresa',this.value)"><option value="">—</option>${empresasCadastro.map(e => `<option value="${e.replace(/"/g, '&quot;')}" ${e === c.empresa ? 'selected' : ''}>${e}</option>`).join('')}</select>`}</td>
       <td class="cmpcol-insumo">${ro ? `<div class="cmp-ell" title="${(c.insumo || '').replace(/"/g, '&quot;')}">${c.insumo || '—'}</div>` : `<input class="inline-input" style="width:180px" value="${(c.insumo || '').replace(/"/g, '&quot;')}" title="${(c.insumo || '').replace(/"/g, '&quot;')}" onchange="updateCompra('${c.id}','insumo',this.value)">`}</td>
       <td class="cmpcol-un">${ro ? (c.unidade || '') : `<input class="inline-input" style="width:40px" value="${(c.unidade || '').replace(/"/g, '&quot;')}" onchange="updateCompra('${c.id}','unidade',this.value)">`}</td>
       <td class="cmpcol-qtd" style="text-align:right">${ro ? ((c.qtdRecebida != null && c.qtdRecebida !== (c.qtd || 0)) ? `<span title="Pedido ${c.qtd||0} · Recebido ${c.qtdRecebida}"><span style="color:var(--muted);text-decoration:line-through">${c.qtd||0}</span> → <strong style="color:var(--amber)">${c.qtdRecebida}</strong></span>` : (c.qtd || '')) : `<input class="inline-input" style="width:55px;text-align:right" value="${c.qtd || ''}" onchange="updateCompra('${c.id}','qtd',this.value)">`}</td>
@@ -17428,8 +17428,8 @@ function renderCompras() {
       <td class="cmpcol-desc" style="text-align:right">${ro ? fmtVal(c.desconto || 0) : `<input class="inline-input" style="width:70px;text-align:right" value="${c.desconto || ''}" placeholder="0,00" onchange="updateCompra('${c.id}','desconto',this.value)" title="Desconto do item — subtrai do total">`}</td>
       <td class="cmpcol-totalg" style="text-align:right"><strong>${fmtVal(totalCompra(c))}</strong></td>
       <td class="cmpcol-datafat"><input type="date" class="inline-input" style="width:118px" value="${c.dataFatur || ''}" onchange="updateCompra('${c.id}','dataFatur',this.value)" title="Data de faturamento — editável em qualquer etapa (inclusive recebido). Só grava a data; NÃO mexe nas parcelas já geradas."></td>
-      <td class="cmpcol-colecao"><input class="inline-input" style="width:110px" list="cmp-col-list" value="${(c.colecao || '').replace(/"/g, '&quot;')}" placeholder="Coleção/PL/WL" onchange="setColecaoCompra('${c.id}',this.value)" title="A coleção pode ser editada em qualquer etapa. Se bater com uma coleção PL do cadastro, liga o código sozinho."><div style="margin-top:2px">${c.codColPL ? `<span class="badge" style="background:#e0e7ff;color:#3730a3;font-size:9px;cursor:pointer" onclick="abrirColecoesPL('${_escH(c.codColPL)}')" title="Coleção PL: ${_escH((_colPLporCodigo(c.codColPL) || {}).nome || '')} — clique pra ver no cadastro">🧷 ${_escH(c.codColPL)}</span>` : ((c.colecao && /^\s*(PL|WL)\b/i.test(c.colecao)) ? `<span class="badge" style="background:#fef3c7;color:#92400e;font-size:9px" title="Parece PL mas não está ligada a uma coleção do cadastro. Use a ferramenta Unificar ou escolha da lista.">PL sem código</span>` : '')}</div></td>
-      <td class="cmpcol-cat"><input class="inline-input" style="width:105px" list="cmp-cat-list" value="${(c.categoria || '').replace(/"/g, '&quot;')}" onchange="updateCompra('${c.id}','categoria',this.value);renderCompras()" title="A categoria pode ser editada em qualquer etapa (inclusive conferido), pra o custo por categoria ficar certo"></td>
+      <td class="cmpcol-colecao"><input class="inline-input" style="width:110px" list="cmp-col-list" value="${(c.colecao || '').replace(/"/g, '&quot;')}" placeholder="Coleção/PL/WL" onchange="setColecaoCompra('${c.id}',this.value)" title="A coleção pode ser editada em qualquer etapa. Se bater com uma coleção PL do cadastro, liga o código sozinho."><div class="cmp-colbadge" style="margin-top:2px">${_cmpColBadgeHTML(c)}</div></td>
+      <td class="cmpcol-cat"><input class="inline-input" style="width:105px" list="cmp-cat-list" value="${(c.categoria || '').replace(/"/g, '&quot;')}" onchange="updateCompra('${c.id}','categoria',this.value)" title="A categoria pode ser editada em qualquer etapa (inclusive conferido), pra o custo por categoria ficar certo. TECIDO/TECIDO PL deixa a unidade em kg sozinho."></td>
       <td class="cmpcol-solic">${ro ? (c.solicitante || '—') : `<input class="inline-input" style="width:90px" value="${(c.solicitante || '').replace(/"/g, '&quot;')}" placeholder="solicitante" onchange="updateCompra('${c.id}','solicitante',this.value)">`}</td>
       <td class="cmpcol-status"><span class="badge ${COMPRA_ST[st][1]}">${COMPRA_ST[st][0]}</span>${c._pedidoNum ? ` <span style="font-size:10px;color:var(--muted)" title="Nº do pedido">#${c._pedidoNum}</span>` : ''}${c.origem === 'planilha' ? _selosPlanilha(c) : ''}</td>
       <td>${acoesCompra(c)}</td>
@@ -17944,18 +17944,49 @@ function salvarRomaneioPDF() {
   try { setCmpTab('pendente'); } catch (e) { renderCompras(); }
   alert('✓ Romaneio lançado: ' + sel.length + ' item(ns) de "' + forn + '", total ' + fmtVal(tot) + '.\n\nEntraram como Pendentes. Confira, aprove e gere o pedido pra criar as parcelas no Contas a Pagar.');
 }
+// TECIDO/TECIDO PL → unidade "kg" automaticamente, só se a unidade estiver vazia ou "un" (não sobrescreve escolha manual).
+function _cmpAutoUnidade(c) {
+  const cat = String(c.categoria || '').trim().toUpperCase();
+  const un = String(c.unidade || '').trim().toLowerCase();
+  if ((cat === 'TECIDO' || cat === 'TECIDO PL') && (un === '' || un === 'un')) c.unidade = 'kg';
+}
+// Selo da coleção (código PL ligado ou "PL sem código"). Usado no render e na atualização de célula.
+function _cmpColBadgeHTML(c) {
+  if (c.codColPL) return `<span class="badge" style="background:#e0e7ff;color:#3730a3;font-size:9px;cursor:pointer" onclick="abrirColecoesPL('${_escH(c.codColPL)}')" title="Coleção PL: ${_escH((_colPLporCodigo(c.codColPL) || {}).nome || '')} — clique pra ver no cadastro">🧷 ${_escH(c.codColPL)}</span>`;
+  if (c.colecao && /^\s*(PL|WL)\b/i.test(c.colecao)) return `<span class="badge" style="background:#fef3c7;color:#92400e;font-size:9px" title="Parece PL mas não está ligada a uma coleção do cadastro. Use a ferramenta Unificar ou escolha da lista.">PL sem código</span>`;
+  return '';
+}
+// Atualiza EM LUGAR as células que dependem dos valores (total, total geral, unidade, selo) e o rodapé,
+// sem redesenhar a <tbody> — assim o Tab segue para o próximo campo da MESMA linha e o cursor não some.
+function _cmpAtualizaLinha(id) {
+  const el = document.getElementById('v-compras'); if (!el) return;
+  const c = compras.find(x => x.id === id);
+  const tr = el.querySelector(`tr[data-cmpid="${id}"]`);
+  if (c && tr) {
+    const tot = tr.querySelector('.cmpcol-total'); if (tot) tot.innerHTML = '<strong>' + fmtVal(c.custoTotal || 0) + '</strong>';
+    const totg = tr.querySelector('.cmpcol-totalg'); if (totg) totg.innerHTML = '<strong>' + fmtVal(totalCompra(c)) + '</strong>';
+    const unInp = tr.querySelector('.cmpcol-un input'); if (unInp && document.activeElement !== unInp) unInp.value = c.unidade || '';
+    const badge = tr.querySelector('.cmp-colbadge'); if (badge) badge.innerHTML = _cmpColBadgeHTML(c);
+  }
+  const rows = [...el.querySelectorAll('tbody tr[data-cmpid]')];
+  let somaVis = 0, somaQtd = 0;
+  rows.forEach(r => { const cc = compras.find(x => x.id === r.getAttribute('data-cmpid')); if (cc) { somaVis += totalCompra(cc); somaQtd += (+cc.qtd || 0); } });
+  const foot = el.querySelector('#cmp-footer-soma');
+  if (foot) foot.innerHTML = `${rows.length} item(ns) · qtd <strong>${(+somaQtd || 0).toLocaleString('pt-BR', { maximumFractionDigits: 2 })}</strong> · total <strong>${fmtVal(somaVis)}</strong>`;
+}
 function updateCompra(id, field, value) {
   const c = compras.find(x => x.id === id); if (!c) return;
-  let semRerender = false;
   if (field === 'qtd' || field === 'custoUnit') { c[field] = num(value); c.custoTotal = +((+c.qtd || 0) * (+c.custoUnit || 0)).toFixed(2); }
   else if (field === 'custoTotal' || field === 'frete' || field === 'desconto') { c[field] = num(value); }
-  else { c[field] = value; semRerender = true; } // data/texto: salva sem recarregar (não perde o foco no meio da digitação)
+  else if (field === 'categoria') { c.categoria = value; _cmpAutoUnidade(c); } // TECIDO/TECIDO PL → unidade "kg" (só se un/vazia)
+  else { c[field] = value; }
   saveData('compras', compras);
   // Editar a data de faturamento de item JÁ em pedido/recebido só grava o campo — não desfaz, não refaz parcelas.
   if (field === 'dataFatur' && c._pedidoId && (c.status === 'pedido' || c.status === 'recebido')) {
     alert('ℹ Data de faturamento atualizada. Os vencimentos das parcelas NÃO foram alterados — se precisar mudar os prazos, use 📄 Conferir e reparcele.');
   }
-  if (!semRerender) renderCompras();
+  // Atualiza SÓ as células da linha + rodapé (nunca redesenha a tabela): o Tab segue na mesma linha e o cursor fica.
+  _cmpAtualizaLinha(id);
 }
 function setStatusCompra(id, st) { const c = compras.find(x => x.id === id); if (!c) return; c.status = st; _marcarStatusEm(c); saveData('compras', compras); renderCompras(); }
 // Seleção múltipla p/ aprovar vários pedidos de uma vez (quadradinhos)
