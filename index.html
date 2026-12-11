@@ -571,7 +571,7 @@ async function _sbToken() {
 const EMPRESA_ID = 'rokbox_financeiro';
 
 // Versão visível no topo (ajuda a confirmar se o navegador pegou a última publicação)
-const APP_VERSION = 'v846/10-899';
+const APP_VERSION = 'v847/10-900';
 
 // ── AVISO DE VERSÃO NOVA + trava de salvar em ABA VELHA ───────────────────────────────────────
 // Se o site publicado estiver com versão MAIS NOVA que esta aba, mostra uma faixa "clique p/ atualizar"
@@ -761,8 +761,9 @@ const _idFns = {
   contasPagar: c => c._uid ? 'u:' + c._uid : 'k:' + [c.fornecedor, _dc(c.vencimento), c.valor, c.numero || ''].join('|'),
   devolucoes: d => d._uid ? 'u:' + d._uid : 'k:' + [d.pedido, (d.cliente || ''), d.pedidoCredito || '', d.valorPago, _dc(d.dataTroca)].join('|'),
   boletosAvulsos: b => b._uid ? 'u:' + b._uid : 'k:' + [b.pedido, _dc(b.vencimento), b.valorTitulo].join('|'),
+  compras: c => (c && c.id != null && c.id !== '') ? 'id:' + String(c.id) : null, // por id do item; sem id → null (não junta)
 };
-function _telaDaChave(k) { return ({ pedidos: 'Vendas', recebimentosConsolidado: 'Recebimentos/Conciliação', contasPagar: 'Contas a Pagar', devolucoes: 'Dev/Troca', boletosAvulsos: 'Boletos' })[k] || k; }
+function _telaDaChave(k) { return ({ pedidos: 'Vendas', recebimentosConsolidado: 'Recebimentos/Conciliação', contasPagar: 'Contas a Pagar', devolucoes: 'Dev/Troca', boletosAvulsos: 'Boletos', compras: 'Compras' })[k] || k; }
 // Pedido "tocado à mão" (não é só sync do Bling): anotação em obsPedido, itens com custo da planilha de vendas,
 // ou campo editado à mão em mês fechado (carimbo _editadoMao). Só isso faz um pedido virar conflito de verdade.
 function _pedTocadoMao(p) {
@@ -791,7 +792,7 @@ function _merge3(key, ours, theirs, base) {
     let keep;
     if (ourCh && theirCh && S(o) !== S(t)) {                 // mudou dos DOIS lados
       if (key === 'pedidos' && o && t && !_pedTocadoMao(o) && !_pedTocadoMao(t)) { keep = _pedBlingMaisNova(o, t); blingSilenc++; } // só sync do Bling → junta calado
-      else { keep = t; conflitos.push(id.replace(/^[uk]:/, '')); }   // edição minha dos dois lados → mantém o banco e avisa (REFAÇA)
+      else { keep = t; conflitos.push(id.replace(/^(?:id|[uk]):/, '')); }   // edição minha dos dois lados → mantém o banco e avisa (REFAÇA)
     } else if (ourCh) keep = o; else keep = t;
     if (keep !== undefined) merged.push(keep);
   });
@@ -879,7 +880,58 @@ async function _confBootG(){
     document.body.appendChild(d);
   }catch(e){}
 }
-async function saveData(key, data, opts) {
+// ── FILA DO saveData POR CHAVE (serializa + coalesce) ───────────────────────────────────────────
+// Uma gravação por chave de cada vez: se já há uma em andamento, a próxima ESPERA (e o _saveDataNow
+// confere o atualizado_em NOVO que a 1ª gravou). Várias seguidas da MESMA chave COALESCEM numa só,
+// sempre com o estado mais recente. Isso mata a corrida da aba contra ela mesma (dois saveData quase
+// no mesmo ms viravam "banco mais novo" falso). NÃO afrouxa a trava contra outra aba/sessão real: a
+// comparação de atualizado_em continua dentro do _saveDataNow. Chaves diferentes seguem em paralelo.
+// TEMPO LIMITE: se a espera na fila passar do limite, a alteração NÃO se perde — vira PENDENTE
+// (guardada local, sobrevive ao F5) e a fila segue.
+let _SAVE_FILA_TIMEOUT = 15000;
+const _saveState = {}; // chave -> { running, nextData, nextOpts, nextResolvers:[], nextTimers:[] }
+function _saveDrenar(key) {
+  const s = _saveState[key]; if (!s) return;
+  if (!(s.nextResolvers.length || s.nextData !== null)) { s.running = false; return; }
+  const d = s.nextData, o = s.nextOpts, rs = s.nextResolvers.slice(), ts = s.nextTimers.slice();
+  s.nextData = null; s.nextOpts = null; s.nextResolvers = []; s.nextTimers = [];
+  ts.forEach(t => clearTimeout(t));
+  _saveDataNow(key, d, o).then(r => rs.forEach(fn => fn(r)), () => rs.forEach(fn => fn(false)))
+    .then(() => {}, () => {}).then(() => _saveDrenar(key));
+}
+function saveData(key, data, opts) {
+  const s = _saveState[key] || (_saveState[key] = { running: false, nextData: null, nextOpts: null, nextResolvers: [], nextTimers: [] });
+  if (!s.running) {
+    s.running = true;
+    const p = _saveDataNow(key, data, opts);
+    p.then(() => {}, () => {}).then(() => _saveDrenar(key));
+    return p;
+  }
+  // já há uma gravação desta chave em andamento → coalesce no estado mais recente e espera a vez
+  s.nextData = data; s.nextOpts = opts;
+  return new Promise(resolve => {
+    const to = setTimeout(() => {
+      const i = s.nextResolvers.indexOf(resolve);
+      if (i >= 0) {
+        s.nextResolvers.splice(i, 1);
+        const j = s.nextTimers.indexOf(to); if (j >= 0) s.nextTimers.splice(j, 1);
+        try { _pendentesSync[key] = { em: new Date().toISOString(), erro: 'fila do saveData: tempo limite' }; _setPendenteLocal(key, JSON.stringify(data)); _salvarPendentes(); _atualizarAvisoSync(); } catch (e) {}
+        resolve(false); // não perdeu: ficou PENDENTE; se a gravação em andamento ainda drenar, grava o estado mais recente
+      }
+    }, _SAVE_FILA_TIMEOUT);
+    s.nextResolvers.push(resolve);
+    s.nextTimers.push(to);
+  });
+}
+// id seguro p/ merge por item: todo elemento tem id (não nulo/vazio) e NENHUM id repetido.
+// Se não for seguro, o merge NÃO acontece (fallback: não junta) — evita colapsar/duplicar itens.
+function _idSeguro(key, arr) {
+  const idf = _idFns[key]; if (!idf || !Array.isArray(arr)) return false;
+  const seen = new Set();
+  for (const x of arr) { let k; try { k = idf(x); } catch (e) { return false; } if (k == null) return false; if (seen.has(k)) return false; seen.add(k); }
+  return true;
+}
+async function _saveDataNow(key, data, opts) {
   // TRAVA DE ABA VELHA: se o publicado está mais novo, NÃO grava (evita rodar sem as travas novas) e avisa O QUE
   // ficou sem salvar. O robô (headless) e o gate passam (navigator.webdriver) — e o robô é sempre a versão atual.
   if (_versaoVelha && !_ehRoboVer()) { _bloquearSalvarVelha(key); return false; }
@@ -929,13 +981,17 @@ async function saveData(key, data, opts) {
       if (dbAt && dbAt > _verKey[key]) {             // banco MAIS NOVO → não sobrescreve cego
         const rr = await sbFetch('GET', null, `?device_id=eq.${getDeviceId()}&chave=eq.${encodeURIComponent(key)}&select=valor`);
         let theirs = null; try { theirs = JSON.parse(rr[0].valor); } catch (e) {}
-        if (_idFns[key] && Array.isArray(data) && Array.isArray(theirs) && Array.isArray(_baseKey[key])) {
+        if (_idFns[key] && Array.isArray(data) && Array.isArray(theirs) && Array.isArray(_baseKey[key]) && _idSeguro(key, data) && _idSeguro(key, theirs)) {
           const r = _merge3(key, data, theirs, _baseKey[key]);  // JUNTA por item
           data.length = 0; r.merged.forEach(x => data.push(x));  // em memória (a tela reflete o merge)
           writeStr = JSON.stringify(data);
           if (r.conflitos.length) avisoMsg = `Juntei "${key}" com uma alteração de outra aba/sessão, mas ${r.conflitos.length} registro(s) mudaram dos dois lados — mantive a versão do banco. REFAÇA na tela de ${_telaDaChave(key)}: ${r.conflitos.slice(0, 8).join(', ')}.`;
           else console.info('[conc] merge sem conflito em', key);
-        } else {                                      // não dá p/ juntar → não grava por cima, avisa o que refazer
+        } else {                                      // não dá p/ juntar (chave sem _idFns, ou id ausente/repetido) → não grava por cima
+          if (key === 'compras') { // compras: não perde — guarda PENDENTE p/ reenviar (botão "Reenviar")
+            _pendentesSync[key] = { em: new Date().toISOString(), erro: 'conc: banco mais novo e sem merge seguro por id' };
+            try { _setPendenteLocal(key, writeStr); _salvarPendentes(); } catch (e) {}
+          }
           _avisoConc(`O banco tem versão MAIS NOVA de "${key}" (outra aba/sessão salvou). NÃO gravei por cima. Dê F5 e refaça sua última alteração em ${_telaDaChave(key)}.`);
           try { _atualizarAvisoSync(); } catch (e) {}
           return false;
@@ -17224,10 +17280,10 @@ function fecharDeParaFornecedores() { const m = document.getElementById('deparaf
 // Edita a coleção de um item e, se bater com o cadastro PL, liga o código sozinho. Não altera lançamentos antigos sozinho (só este item, na mão).
 function setColecaoCompra(id, value) {
   const c = (compras || []).find(x => x.id === id); if (!c) return;
-  updateCompra(id, 'colecao', value);
+  c.colecao = value;
   const e = _colPLcasaNome(value);
   if (e) c.codColPL = e.codigo; else if (!value || !/^\s*(PL|WL)\b/i.test(value)) delete c.codColPL;
-  try { saveData('compras', compras); } catch (ex) {}
+  saveData('compras', compras); // UMA gravação só (antes gravava 2x: updateCompra + aqui)
   _cmpAtualizaLinha(id); // atualiza o selo da coleção na linha, sem redesenhar a tabela (não perde o foco)
 }
 function fecharColecoesPL() { const m = document.getElementById('colpl-modal'); if (m) m.style.display = 'none'; }
