@@ -72,15 +72,16 @@ test('Gestão: faixa + botão de conferência (admin) e modal com os alertas', a
   await page.goto('/index.html');
   await page.waitForFunction(() => { try { return typeof _confBootG === 'function' && _sbSess; } catch (e) { return false; } }, { timeout: 45000 });
   const r = await page.evaluate(async () => {
+    try { currentUser = { admin: true, perms: [] }; applyPermissions(); } catch (e) {}
     await _confBootG(); await new Promise(res => setTimeout(res, 150));
     const faixa = document.getElementById('conf-faixa-g');
-    const btn = document.getElementById('btn-conferencia');
+    const btn = document.getElementById('cfg-conferencia'); // agora e item do menu ⚙ Configuracoes
     await _confModalG(); await new Promise(res => setTimeout(res, 150));
     const modal = document.getElementById('conf-modal');
     return { temFaixa: !!faixa, btnVisivel: btn ? btn.style.display !== 'none' : false, temModal: !!modal, modalTxt: modal ? modal.innerText : '' };
   });
   expect(r.temFaixa, 'faixa de conferência no topo do Gestão').toBe(true);
-  expect(r.btnVisivel, 'botão Conferência visível p/ admin').toBe(true);
+  expect(r.btnVisivel, 'item Conferência (menu ⚙) visível p/ admin').toBe(true);
   expect(r.temModal, 'modal abre').toBe(true);
   expect(r.modalTxt, 'modal mostra o alerta explicado').toMatch(/explicado/i);
   expect(r.modalTxt, 'modal mostra o alerta sem explicação').toMatch(/sem ação manual/i);
