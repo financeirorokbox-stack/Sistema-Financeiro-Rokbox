@@ -329,6 +329,7 @@ tr:hover td{background:#fafaf8}
     <span id="sync-status" style="font-size:11px;color:var(--muted)">⏳ Conectando...</span>
     <button class="btn ghost sm" id="btn-usuarios" style="display:none" onclick="openUsuarios()" title="Gerenciar usuários">👥 Usuários</button>
     <button class="btn ghost sm" id="btn-conferencia" style="display:none" onclick="_confModalG()" title="Conferência de segurança: contagens e meses fechados (8h/18h)">🛡 Conferência</button>
+    <button class="btn ghost sm" id="btn-armazenamento" style="display:none" onclick="abrirDiagArmazenamento()" title="Armazenamento do navegador: ver o que ocupa espaço e limpar caches seguros">🧹 Armazenamento</button>
     <label class="btn ghost sm" style="cursor:pointer" title="Importar backup">
       📂 <input type="file" accept=".json" style="display:none" onchange="importarBackup(this.files[0])">
     </label>
@@ -571,7 +572,7 @@ async function _sbToken() {
 const EMPRESA_ID = 'rokbox_financeiro';
 
 // Versão visível no topo (ajuda a confirmar se o navegador pegou a última publicação)
-const APP_VERSION = 'v847/10-900';
+const APP_VERSION = 'v848/10-901';
 
 // ── AVISO DE VERSÃO NOVA + trava de salvar em ABA VELHA ───────────────────────────────────────
 // Se o site publicado estiver com versão MAIS NOVA que esta aba, mostra uma faixa "clique p/ atualizar"
@@ -717,8 +718,9 @@ function _limparCacheGrandesLocal() { try { _CHAVES_GRANDES.forEach(k => localSt
 function _ehQuota(e) { const s = ((e && e.name) || '') + '|' + ((e && e.message) || ''); return /quota|exceeded|NS_ERROR_DOM_QUOTA/i.test(s); }
 // Grava no localStorage tratando quota SEM engolir calado: se encher, limpa os caches grandes, tenta de novo e avisa.
 function _setLocalSeguro(key, str) {
-  try { localStorage.setItem(LS_PREFIX + key, str); return true; }
-  catch (e) { if (_ehQuota(e)) { _limparCacheGrandesLocal(); try { localStorage.setItem(LS_PREFIX + key, str); return true; } catch (e2) { _quotaCheia = true; try { _atualizarAvisoSync(); } catch (e3) {} } } return false; }
+  // DESLIGA a faixa de "cheio" assim que uma gravação local volta a dar certo (antes ela ficava ligada p/ sempre).
+  try { localStorage.setItem(LS_PREFIX + key, str); if (_quotaCheia) { _quotaCheia = false; try { _atualizarAvisoSync(); } catch (e0) {} } return true; }
+  catch (e) { if (_ehQuota(e)) { _limparCacheGrandesLocal(); try { localStorage.setItem(LS_PREFIX + key, str); if (_quotaCheia) { _quotaCheia = false; try { _atualizarAvisoSync(); } catch (e0) {} } return true; } catch (e2) { _quotaCheia = true; try { _atualizarAvisoSync(); } catch (e3) {} } } return false; }
 }
 // Guarda o valor de uma chave PENDENTE no localStorage (mesmo sendo grande), pra sobreviver ao F5.
 function _setPendenteLocal(key, str) {
@@ -1114,7 +1116,8 @@ function _atualizarAvisoSync() {
     try { document.body.style.paddingTop = '46px'; } catch (e) {}
   } else if (_quotaCheia) {
     el.style.display = 'block'; el.style.background = '#b9770e';
-    el.innerHTML = '⚠ Armazenamento local cheio — está tudo sendo salvo na nuvem (confiável). Se esta mensagem voltar sempre, me avise.';
+    el.innerHTML = 'ℹ Armazenamento do navegador cheio — seus dados continuam indo para a nuvem normalmente (nada se perde).'
+      + ` <button onclick="abrirDiagArmazenamento()" style="margin-left:10px;background:#fff;color:#8a5a08;border:0;border-radius:6px;padding:4px 11px;font-weight:800;cursor:pointer">Ver / liberar espaço</button>`;
     try { document.body.style.paddingTop = '46px'; } catch (e) {}
   } else {
     el.style.display = 'none';
@@ -1126,6 +1129,90 @@ window.addEventListener('beforeunload', function (e) {
   if (Object.keys(_pendentesSync).length) { e.preventDefault(); e.returnValue = 'Há alterações que ainda NÃO foram salvas na nuvem. Se sair agora, elas podem se perder.'; return e.returnValue; }
 });
 window.addEventListener('DOMContentLoaded', function () { try { _atualizarAvisoSync(); } catch (e) {} });
+// ── 🧹 Armazenamento do navegador (diagnóstico + limpeza segura) ─────────────────────────────────
+function _tamLS(k, v) { return ((k ? k.length : 0) + (v ? v.length : 0)) * 2; } // UTF-16 ~ 2 bytes/char
+function _ehPendenteLS(k) { return k === '_pendentesSync' || k.indexOf(LS_PREFIX + 'PEND_') === 0; } // NUNCA apagar
+function _ehCacheSeguroLS(k) { // só caches GRANDES do Gestão (recarregam da nuvem)
+  if (k.indexOf(LS_PREFIX) !== 0) return false;
+  return _CHAVES_GRANDES.has(k.slice(LS_PREFIX.length));
+}
+function _grupoAppLS(k) {
+  if (k === '_pendentesSync') return 'Gestão — pendências';
+  if (k.indexOf(LS_PREFIX + 'PEND_') === 0) return 'Gestão — pendências';
+  if (k.indexOf(LS_PREFIX) === 0) return 'Gestão (' + LS_PREFIX + ')';
+  const i = k.indexOf('_');
+  return i > 0 ? ('Outro app: ' + k.slice(0, i + 1)) : '(sem prefixo)';
+}
+// Lista SÓ os caches seguros de apagar (caches grandes do Gestão). Exclui pendências por construção.
+function _cachesSegurosParaLimpar() {
+  const out = [];
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i);
+    if (_ehPendenteLS(k) || !_ehCacheSeguroLS(k)) continue;
+    let v = ''; try { v = localStorage.getItem(k) || ''; } catch (e) {}
+    out.push({ nome: k, bytes: _tamLS(k, v) });
+  }
+  return out;
+}
+async function _diagArmazenamento() {
+  const grupos = {}; let totalBytes = 0;
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i); let v = ''; try { v = localStorage.getItem(k) || ''; } catch (e) {}
+    const b = _tamLS(k, v); totalBytes += b;
+    const g = _grupoAppLS(k);
+    (grupos[g] = grupos[g] || { bytes: 0, chaves: [] });
+    grupos[g].bytes += b;
+    grupos[g].chaves.push({ nome: k, bytes: b, pend: _ehPendenteLS(k), cache: _ehCacheSeguroLS(k) });
+  }
+  let est = null;
+  try { if (navigator.storage && navigator.storage.estimate) { const e = await navigator.storage.estimate(); est = { usage: e.usage || 0, quota: e.quota || 0 }; } } catch (e) {}
+  return { grupos, totalBytes, est };
+}
+function _kbLS(b) { return (b / 1024).toFixed(1).replace('.', ',') + ' KB'; }
+async function abrirDiagArmazenamento() {
+  if (!_confEhAdmin()) { alert('Só o admin vê o armazenamento do navegador.'); return; }
+  const velho = document.getElementById('diag-arm-ov'); if (velho) velho.remove();
+  const d = await _diagArmazenamento();
+  const seg = _cachesSegurosParaLimpar(); const segTotal = seg.reduce((s, c) => s + c.bytes, 0);
+  const gruposHTML = Object.keys(d.grupos).sort((a, b) => d.grupos[b].bytes - d.grupos[a].bytes).map(g => {
+    const grp = d.grupos[g];
+    const linhas = grp.chaves.sort((a, b) => b.bytes - a.bytes).map(c =>
+      `<tr><td style="padding:2px 8px">${c.pend ? '🔴 ' : (c.cache ? '♻ ' : '')}${_escH(c.nome)}</td><td style="padding:2px 8px;text-align:right;white-space:nowrap">${_kbLS(c.bytes)}</td></tr>`).join('');
+    return `<div style="margin:8px 0"><div style="font-weight:700;font-size:13px">${_escH(g)} — ${_kbLS(grp.bytes)} · ${grp.chaves.length} chave(s)</div>
+      <table style="width:100%;font-size:11.5px;border-collapse:collapse">${linhas}</table></div>`;
+  }).join('');
+  const estHTML = d.est
+    ? `Uso do navegador: <strong>${_kbLS(d.est.usage)}</strong> de ~${_kbLS(d.est.quota)}`
+    : `Total neste armazenamento (todos os apps desta origem): <strong>${_kbLS(d.totalBytes)}</strong> · limite aprox. ~5 MB`;
+  const ov = document.createElement('div'); ov.id = 'diag-arm-ov';
+  ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:2147483647;display:flex;align-items:center;justify-content:center';
+  ov.innerHTML = `<div style="background:var(--surface);color:var(--text);max-width:640px;width:94%;max-height:85vh;overflow:auto;border-radius:12px;padding:18px 20px;box-shadow:0 10px 40px rgba(0,0,0,.4)">
+    <div style="font-weight:800;font-size:16px;margin-bottom:4px">🧹 Armazenamento do navegador</div>
+    <div style="font-size:12px;color:var(--muted);margin-bottom:6px">${estHTML}.</div>
+    <div style="font-size:12px;color:var(--muted);margin-bottom:10px">🔴 = PENDENTE (nunca apagar) · ♻ = cache que recarrega da nuvem. O localStorage é dividido por TODOS os apps desta origem; os caches de outros apps aparecem aqui, mas você só os limpa dentro do app de origem.</div>
+    ${gruposHTML}
+    <div style="display:flex;gap:8px;justify-content:space-between;align-items:center;margin-top:14px;border-top:1px solid var(--border);padding-top:12px">
+      <button class="btn primary sm" ${seg.length ? '' : 'disabled'} onclick="limparCachesSeguros()" title="Apaga só os caches do Gestão que recarregam da nuvem">🧹 Limpar caches seguros (${_kbLS(segTotal)})</button>
+      <button class="btn ghost sm" onclick="document.getElementById('diag-arm-ov').remove()">Fechar</button>
+    </div>
+  </div>`;
+  ov.addEventListener('click', e => { if (e.target === ov) ov.remove(); });
+  document.body.appendChild(ov);
+}
+function limparCachesSeguros() {
+  const lista = _cachesSegurosParaLimpar();
+  if (!lista.length) { alert('Não há cache seguro para limpar (os caches grandes do Gestão não estão ocupando o navegador agora).'); return; }
+  const total = lista.reduce((s, c) => s + c.bytes, 0);
+  const detalhe = lista.map(c => '• ' + c.nome + ' — ' + _kbLS(c.bytes)).join('\n');
+  if (!confirm('Vou apagar SÓ estes caches do Gestão (recarregam da nuvem, nada se perde):\n\n' + detalhe + '\n\nTotal a liberar: ' + _kbLS(total) + '\n\nPendências, login, preferências e chaves de OUTROS apps NÃO são tocadas. Confirmar?')) return;
+  let n = 0; lista.forEach(c => { try { localStorage.removeItem(c.nome); n++; } catch (e) {} });
+  // gravação-teste pequena (poucos bytes), apagada logo: se passar, o armazenamento não está mais cheio
+  try { const t = LS_PREFIX + '_probe'; localStorage.setItem(t, '1'); localStorage.removeItem(t); _quotaCheia = false; } catch (e) {}
+  try { _atualizarAvisoSync(); } catch (e) {}
+  const ov = document.getElementById('diag-arm-ov'); if (ov) ov.remove();
+  alert('✓ ' + n + ' cache(s) apagado(s), ~' + _kbLS(total) + ' liberado(s).');
+  try { abrirDiagArmazenamento(); } catch (e) {}
+}
 
 // ── Aviso leve: outra tela do Gestão aberta no mesmo navegador. Não bloqueia nada (o merge do Bling já junta calado);
 //    só lembra de não editar o MESMO pedido à mão nas duas ao mesmo tempo. Faixa discreta no rodapé. ──
@@ -1862,6 +1949,8 @@ function applyPermissions() {
   if (adminBtn) adminBtn.style.display = u.admin ? 'inline-flex' : 'none';
   const confBtn = document.getElementById('btn-conferencia');
   if (confBtn) confBtn.style.display = u.admin ? 'inline-flex' : 'none';
+  const armBtn = document.getElementById('btn-armazenamento');
+  if (armBtn) armBtn.style.display = u.admin ? 'inline-flex' : 'none';
   if (u.admin) { try { _confBootG(); } catch (e) {} } // faixa de alerta da conferência (se a última tiver problema)
 
   const navVis = {
