@@ -534,10 +534,14 @@ function vbiBuildFacts(){
     mset.add(data.slice(0,7));
     const _opB=_uvOpBucket(fv.operacao);
     // Realizado da META = base da comissão SEM o desconto do valor em aberto (NÃO depende de recebimento).
-    // Usa fv.meta_base (gravado pelo Gestão); fallback = valor − frete − devolução − outras enquanto o flat não tiver o campo.
+    // Usa fv.meta_base (gravado pelo Gestão). Meses legados (jun–set/26) foram congelados antes do campo existir:
+    // nesses, usa o comissao_base gravado na foto (que já tem os ajustes de base/falta); só se os DOIS faltarem
+    // cai no valor − frete − devolução − outras. Evita superestimar a meta dos meses antigos.
     // Inclui "Em separação" (entra qualquer Venda/Troca fora das situações ocultas). Ver docs/regras.md §12.
     const metaBase = (_opB==='venda'||_opB==='troca')
-      ? (fv.meta_base!=null ? +fv.meta_base : Math.max(0, +(((+fv.valor||0)-(+fv.frete||0)-(+fv.devolucao_abatida||0)-(+fv.outras_despesas||0)).toFixed(2))))
+      ? (fv.meta_base!=null ? +fv.meta_base
+         : (fv.comissao_base!=null ? +fv.comissao_base
+            : Math.max(0, +(((+fv.valor||0)-(+fv.frete||0)-(+fv.devolucao_abatida||0)-(+fv.outras_despesas||0)).toFixed(2)))))
       : 0;
     const base={ pedido:String(fv.pedido||''), data, empresa:fv.empresa||'', loja:fv.loja||'(sem loja)', vendedor:fv.vendedor||'(sem)', segmento:fv.segmento||'', cliente:(fv.cliente||'(sem nome)').trim()||'(sem nome)', situacao:_normSit(fv.situacao||''), operacao:_opB, comissaoBase:(fv.comissao_base!=null?+fv.comissao_base:null), metaBase };
     const ped=pedById[base.pedido];
@@ -713,13 +717,45 @@ function _vbiBarras(arr, dim, selVal, total){
       <div class="vbi-bk"><i style="width:${Math.max(2,x.val/(max||1)*100)}%"></i></div></div>`;
   }).join('') || '<div class="vbi-empty">sem dados</div>';
 }
-// metas do mês selecionado (metasComissao: 'AAAA-MM§Vendedor'->{meta}). {} se intervalo custom (metas são mensais).
-function _vbiMetasDoMes(){
-  if(_vbiF.de && _vbiF.ate) return {};
-  const mes=_vbiF.mes||_vbiMeses[0]; const out={};
-  Object.keys(_vbiMetas||{}).forEach(key=>{ const i=key.indexOf('§'); if(i<0) return; if(key.slice(0,i)===mes){ const v=key.slice(i+1); out[v]=+((_vbiMetas[key]&&_vbiMetas[key].meta)||0); } });
+// Lista os meses 'AAAA-MM' do período (calendário entre de..ate), ou o mês único selecionado.
+function _vbiMesesDoPeriodo(){
+  if(!(_vbiF.de && _vbiF.ate)) return [ _vbiF.mes || _vbiMeses[0] ];
+  const out=[]; let [y,m]=_vbiF.de.slice(0,7).split('-').map(Number); const end=_vbiF.ate.slice(0,7);
+  while(out.length<=240){ const ym=y+'-'+String(m).padStart(2,'0'); out.push(ym); if(ym===end) break; m++; if(m>12){m=1;y++;} }
   return out;
 }
+// Meses do período que têm meta cadastrada (>0) para algum vendedor.
+function _vbiMesesComMeta(){
+  const S=new Set(); Object.keys(_vbiMetas||{}).forEach(key=>{ const i=key.indexOf('§'); if(i<0) return; if(+((_vbiMetas[key]&&_vbiMetas[key].meta)||0)>0) S.add(key.slice(0,i)); });
+  return _vbiMesesDoPeriodo().filter(mk=>S.has(mk));
+}
+// metas por vendedor: mês único = metas do mês; período = SOMA das metas mensais (mês sem meta não soma).
+// (metasComissao: 'AAAA-MM§Vendedor'->{meta})
+function _vbiMetasDoMes(){
+  const meses=new Set(_vbiMesesDoPeriodo()); const out={};
+  Object.keys(_vbiMetas||{}).forEach(key=>{ const i=key.indexOf('§'); if(i<0) return; const mk=key.slice(0,i); if(!meses.has(mk)) return; const v=key.slice(i+1); out[v]=(out[v]||0)+ +((_vbiMetas[key]&&_vbiMetas[key].meta)||0); });
+  return out;
+}
+// Realizado da meta (metaBase por pedido, dedup) nos meses informados, respeitando vendedor filtrado
+// e (opcional) só um conjunto de vendedores. Sempre do Sistema.
+function _vbiRealizadoMeses(meses, vendsSet){
+  const S=new Set(meses);
+  const mf=_vbiFacts.filter(f=> S.has(f.data.slice(0,7)) && (!_vbiF.vend || f.vendedor===_vbiF.vend) && (!vendsSet || vendsSet.has(f.vendedor)));
+  const ped={}; mf.forEach(f=>{ if(!(f.pedido in ped)) ped[f.pedido]=+f.metaBase||0; });
+  return Object.values(ped).reduce((s,v)=>s+v,0);
+}
+function _ultimoDiaMes(ym){ const [y,m]=ym.split('-').map(Number); return ym+'-'+String(new Date(y,m,0).getDate()).padStart(2,'0'); }
+// Período por SELECT de mês (lista todos os meses dos dados). Vazio num lado = volta ao mês único.
+function vbiSetPerMes(qual, ym){
+  if(!ym) return vbiPerLimpar();
+  let de=_vbiF.de?_vbiF.de.slice(0,7):(_vbiF.mes||_vbiMeses[0]);
+  let ate=_vbiF.ate?_vbiF.ate.slice(0,7):(_vbiF.mes||_vbiMeses[0]);
+  if(qual==='de') de=ym; else ate=ym;
+  if(de>ate){ if(qual==='de') ate=de; else de=ate; }
+  _vbiF.de=de+'-01'; _vbiF.ate=_ultimoDiaMes(ate); _vbiF.dia=''; _vbiF.fonte='sistema'; renderUV();
+}
+function vbiPerAnoTodo(){ const cur=(dados&&dados.mes)||hojeISO().slice(0,7); _vbiF.de=cur.slice(0,4)+'-01-01'; _vbiF.ate=_ultimoDiaMes(cur); _vbiF.dia=''; _vbiF.fonte='sistema'; renderUV(); }
+function vbiPerLimpar(){ _vbiF.de=''; _vbiF.ate=''; _vbiF.dia=''; renderUV(); }
 function _vbiCorMeta(pct){ return pct==null?'':(pct>=100?'g':(pct>=80?'y':'r')); }
 // barras do "por vendedor" com meta (marca da meta + % atingido colorido)
 function _vbiBarrasVend(arr, metasMes, baseFull, filtroAtivo){
@@ -770,6 +806,24 @@ function _uvVendDia(facts){
   linhas.forEach(([nome,o])=>{ h+=`<tr><td class="nm" title="${_vbiE(nome)}">${_vbiE(nome)}</td>`+dias.map(d=>{const v=o.d[d]||0;return v>0?`<td>${abrMil(v)}</td>`:'<td class="z">·</td>';}).join('')+`<td class="rt">${abrMil(o.tot)}</td></tr>`; });
   const totG=facts.reduce((t,f)=>t+f.val,0);
   h+='<tr class="tot"><th class="nm">Total do dia</th>'+dias.map(d=>{const s=linhas.reduce((t,[,o])=>t+(o.d[d]||0),0);return `<td>${abrMil(s)}</td>`;}).join('')+`<td>${abrMil(totG)}</td></tr></tbody>`;
+  return h;
+}
+// Mês a mês por vendedor (período). Dados crus p/ a tabela e p/ o teste do gate: Σ colunas = total da linha; Σ linhas = total geral.
+function _uvVendMesData(facts){
+  const meses=_vbiMesesDoPeriodo();
+  const vend={}; facts.forEach(f=>{ const v=f.vendedor||'(sem)'; const mk=f.data.slice(0,7); (vend[v]=vend[v]||{tot:0,m:{}}); vend[v].tot+=f.val; vend[v].m[mk]=(vend[v].m[mk]||0)+f.val; });
+  const linhas=Object.entries(vend).map(([nome,o])=>({nome,tot:o.tot,m:o.m})).sort((a,b)=>b.tot-a.tot);
+  const totG=facts.reduce((t,f)=>t+f.val,0);
+  const totMes={}; meses.forEach(mk=>{ totMes[mk]=linhas.reduce((t,o)=>t+(o.m[mk]||0),0); });
+  return { meses, linhas, totG, totMes };
+}
+function _uvVendMes(facts){
+  if(!facts.length) return '<div class="vbi-empty">sem dados</div>';
+  const d=_uvVendMesData(facts);
+  const mlbl=mk=>{ const n=new Date(mk+'-01T12:00:00').toLocaleDateString('pt-BR',{month:'short',year:'2-digit'}); return _vbiE(n.replace('.','')); };
+  let h='<thead><tr><th class="nm">Vendedor</th>'+d.meses.map(mk=>`<th>${mlbl(mk)}</th>`).join('')+'<th class="rt">Total</th></tr></thead><tbody>';
+  d.linhas.forEach(o=>{ h+=`<tr><td class="nm" title="${_vbiE(o.nome)}">${_vbiE(o.nome)}</td>`+d.meses.map(mk=>{const v=o.m[mk]||0;return v>0?`<td>${abrMil(v)}</td>`:'<td class="z">·</td>';}).join('')+`<td class="rt">${abrMil(o.tot)}</td></tr>`; });
+  h+='<tr class="tot"><th class="nm">Total do mês</th>'+d.meses.map(mk=>`<td>${abrMil(d.totMes[mk])}</td>`).join('')+`<td>${abrMil(d.totG)}</td></tr></tbody>`;
   return h;
 }
 // etiquetas (chips) dos filtros ativos, removíveis
@@ -848,6 +902,11 @@ function renderUV(){
   const cols=_colSet.filter(c=>c!=='(sem coleção)' && c!=='Acessórios').sort((a,b)=>{ const da=_cd[a]||'', db=_cd[b]||''; if(da&&db) return da<db?1:(da>db?-1:a.localeCompare(b)); if(da) return -1; if(db) return 1; return a.localeCompare(b); });
   const _cur=(dados&&dados.mes)||hojeISO().slice(0,7);
   const mesOpt=_vbiMeses.map(m=>{ const n=new Date(m+'-01T12:00:00').toLocaleDateString('pt-BR',{month:'long',year:'numeric'}); const lbl=n.charAt(0).toUpperCase()+n.slice(1)+(m===_cur?' (atual)':''); return `<option value="${m}" ${((_vbiF.mes||_vbiMeses[0])===m)?'selected':''}>${lbl}</option>`; }).join('');
+  // Período (vários meses): lista TODOS os meses dos dados (não preso ao ano). Vazio = mês único.
+  const _perDe=_vbiF.de?_vbiF.de.slice(0,7):'', _perAte=_vbiF.ate?_vbiF.ate.slice(0,7):'';
+  const _mesesAsc=[..._vbiMeses].sort();
+  const perOpt=sel=>'<option value="">—</option>'+_mesesAsc.map(m=>{ const n=new Date(m+'-01T12:00:00').toLocaleDateString('pt-BR',{month:'short',year:'2-digit'}); return `<option value="${m}" ${sel===m?'selected':''}>${n.replace('.','')}</option>`; }).join('');
+  const periodoFg=`<div class="uv-fg per"><label>Período</label><select class="empresa-sel" onchange="vbiSetPerMes('de',this.value)">${perOpt(_perDe)}</select><span class="ou">até</span><select class="empresa-sel" onchange="vbiSetPerMes('ate',this.value)">${perOpt(_perAte)}</select> <button class="uv-mini" onclick="vbiPerAnoTodo()" title="Janeiro do ano atual até o mês atual">Ano todo</button>${(_vbiF.de&&_vbiF.ate)?' <button class="uv-mini" onclick="vbiPerLimpar()" title="Voltar ao mês único">Limpar</button>':''}</div>`;
   const empSel=_vbiF.emp.has('Rokbox')?'Rokbox':_vbiF.emp.has('Rk')?'Rk':_vbiF.emp.has('PL')?'PL':_vbiF.emp.has('WL')?'WL':'';
   const empOpt=[['','Todas as empresas'],['Rokbox','Rokbox'],['Rk','Rk (todas)'],['PL','Rk · PL'],['WL','Rk · White Label']].map(o=>`<option value="${o[0]}" ${empSel===o[0]?'selected':''}>${o[1]}</option>`).join('');
   const fonteSeg=`<div class="seg"><button class="${_vbiF.fonte==='sistema'?'on':''}" onclick="uvSetFonte('sistema')">Sistema</button><button class="${_vbiF.fonte==='bling'?'on':''}${blingDisp?'':' seg-off'}" onclick="uvSetFonte('bling')"${blingDisp?'':' title="Bling só no mês atual"'}>Bling</button></div>`;
@@ -856,6 +915,7 @@ function renderUV(){
     <div class="uv-fg"><label>Fonte</label>${fonteSeg}</div>
     <div class="uv-fg"><label>Empresa</label><select class="empresa-sel" onchange="uvSetEmpresa(this.value)">${empOpt}</select></div>
     <div class="uv-fg"><label>Mês</label><select class="empresa-sel" onchange="vbiSetMes(this.value)">${mesOpt}</select></div>
+    ${periodoFg}
     <div class="uv-fg"><label>Operação</label>${opSeg}</div>
     <div class="uv-fg"><label>Vendedor</label><select class="empresa-sel" onchange="vbiSetSel('vend',this.value)"><option value="">Todos</option>${vends.map(l=>`<option ${_vbiF.vend===l?'selected':''}>${_vbiE(l)}</option>`).join('')}</select></div>
     <div class="uv-fg"><label>Coleção</label><select class="empresa-sel" onchange="vbiSetSel('col',this.value)"><option value="">Todas</option>${cols.map(l=>`<option ${_vbiF.col===l?'selected':''}>${_vbiE(l)}</option>`).join('')}${temAcess?`<option value="Acessórios" ${_vbiF.col==='Acessórios'?'selected':''}>Acessórios (grupo)</option>`:''}<option value="(sem coleção)" ${_vbiF.col==='(sem coleção)'?'selected':''}>Sem coleção</option></select></div>
@@ -894,10 +954,17 @@ function renderUV(){
   const _metaFiltro=!!((_vbiF.emp&&_vbiF.emp.size)||_vbiF.loja||_vbiF.col||_vbiF.seg||_vbiF.dia);  // há filtro além do período/vendedor?
   const metasMes=_vbiMetasDoMes(); const temMetas=Object.keys(metasMes).length>0, rangeAtivo=!!(_vbiF.de&&_vbiF.ate);
   const metaSemCampo = temMetas && gVendMeta._semCampo; // flatVendas ainda sem comissao_base → pedir Atualizar Power BI
+  const mesesPer=_vbiMesesDoPeriodo(), mesesComMeta=_vbiMesesComMeta();
   let somaMetas=0; if(temMetas){ somaMetas = _vbiF.vend ? (metasMes[_vbiF.vend]||0) : Object.values(metasMes).reduce((s,v)=>s+v,0); }
   const totComBase=gVendMeta.reduce((s,v)=>s+v.val,0);
   let realComMeta=0, realSemMeta=0;
   if(temMetas){ if(_vbiF.vend){ realComMeta=totComBase; } else { realComMeta=gVendMeta.filter(v=>metasMes[v.nome]).reduce((s,v)=>s+v.val,0); realSemMeta=totComBase-realComMeta; } }
+  // No período de vários meses: realizado = vendedores COM meta, nos meses COM meta; % sobre a soma das metas.
+  if(rangeAtivo && temMetas){
+    const vendsMeta=new Set(Object.keys(metasMes).filter(v=>metasMes[v]>0));
+    realComMeta=_vbiRealizadoMeses(mesesComMeta, vendsMeta);
+    realSemMeta=Math.max(0, _vbiRealizadoMeses(mesesComMeta, null) - realComMeta);
+  }
   const metaPct = somaMetas? realComMeta/somaMetas*100 : null, metaCor=_vbiCorMeta(metaPct);
   let espHtml='';
   if(temMetas && !metaSemCampo && !rangeAtivo && !_vbiF.vend){
@@ -907,7 +974,9 @@ function renderUV(){
   const metaCard = blingAtivo
     ? `<div class="vbi-metacard" style="padding:8px 12px"><div class="mc-sem" style="margin:0">🎯 Meta disponível na fonte Sistema</div></div>`
     : `<div class="vbi-metacard ${metaSemCampo?'':metaCor}">`+(
-    rangeAtivo ? `<div class="mc-l">🎯 Meta do mês</div><div class="mc-sem">as metas são por mês, escolha um mês no Período pra comparar</div>`
+    rangeAtivo ? ( temMetas
+        ? `<div class="mc-l">🎯 Meta do período${_vbiF.vend?' · '+_vbiE(_vbiF.vend):''} <span class="mc-base">base: valor − frete − devol · fonte: Sistema</span></div><div class="mc-row"><b class="mc-real">${brl(realComMeta)}</b><span class="mc-de">de</span><span class="mc-meta">${brl(somaMetas)}</span><span class="mc-pct ${metaCor}">${metaPct!=null?metaPct.toFixed(0)+'% atingido':'—'}</span></div><div class="mc-sem2">meta de ${mesesComMeta.length} de ${mesesPer.length} meses · realizado ${brl(realComMeta)} e % só nos vendedores/meses com meta</div>${realSemMeta>0?`<div class="mc-sem2">Vendas sem meta (outros vendedores): ${brl(realSemMeta)}</div>`:''}<div class="mc-at">base atualizada em ${_fmtAt(_vbiFlatAt)} (último Atualizar Power BI)</div>`
+        : `<div class="mc-l">🎯 Meta do período</div><div class="mc-sem">nenhum dos ${mesesPer.length} meses tem meta cadastrada</div>` )
     : metaSemCampo ? `<div class="mc-l">🎯 Meta do mês</div><div class="mc-sem">rode <b>Atualizar Power BI</b> no Gestão pra calcular o realizado na base da venda</div>`
     : temMetas ? `<div class="mc-l">🎯 Meta do mês${_vbiF.vend?' · '+_vbiE(_vbiF.vend):''} <span class="mc-base">base: valor − frete − devol</span></div><div class="mc-row"><b class="mc-real">${brl(realComMeta)}</b><span class="mc-de">de</span><span class="mc-meta">${brl(somaMetas)}</span><span class="mc-pct ${metaCor}">${metaPct.toFixed(0)}% atingido</span>${espHtml}</div>`+(realSemMeta>0?`<div class="mc-sem2">Vendas sem meta: ${brl(realSemMeta)}</div>`:``)+`<div class="mc-at">base atualizada em ${_fmtAt(_vbiFlatAt)} (último Atualizar Power BI)</div>`
     : `<div class="mc-l">🎯 Meta do mês</div><div class="mc-sem">sem meta cadastrada para este mês · <span style="opacity:.85">cadastre em Gestão → Cadastro → Metas</span></div>`
@@ -953,8 +1022,10 @@ function renderUV(){
       arr.slice(0,lim).map((x,i)=>`<div class="vbi-rr" onclick="vbiDrillDim('${campo}','${_vbiE(x.nome).replace(/'/g,"\\'")}')" title="Ver os pedidos"><span class="p">${i+1}</span><span class="nm">${_vbiE(x.nome)}</span><span class="vl">${brl(x.val)}</span></div>`).join('')+
       `</div>${arr.length>10?`<button class="vbi-all" onclick="vbiVerTodos('${key}')">${_vbiVerTodos[key]?'ver top 10':'ver todos ('+arr.length+')'}</button>`:''}</div>`; };
   const ranks=`<div class="vbi-charts">${rank('Ranking de clientes','cliente','cli',false)}${rank('Ranking de produtos','produto','prod',blingAtivo)}</div>`;
-  // ── Vendedor × dia (bloco do Placar) ──
-  const vdia=`<div class="vbi-ch wide" style="margin-top:12px"><h3>Vendedor × dia <span>(mês · valores em mil R$)</span></h3><div style="overflow-x:auto;-webkit-overflow-scrolling:touch"><table class="vd">${_uvVendDia(facts)}</table></div></div>`;
+  // ── Vendedor × dia (mês único) OU Mês a mês por vendedor (período de vários meses) ──
+  const vdia = rangeAtivo
+    ? `<div class="vbi-ch wide" style="margin-top:12px"><h3>Mês a mês por vendedor <span>(período · realizado em mil R$ · fonte: Sistema)</span></h3><div style="overflow-x:auto;-webkit-overflow-scrolling:touch"><table class="vd">${_uvVendMes(facts)}</table></div></div>`
+    : `<div class="vbi-ch wide" style="margin-top:12px"><h3>Vendedor × dia <span>(mês · valores em mil R$)</span></h3><div style="overflow-x:auto;-webkit-overflow-scrolling:touch"><table class="vd">${_uvVendDia(facts)}</table></div></div>`;
   // ── Prospecção · Varejo (CRM) — preenchido por renderProsp depois ──
   const prosp=`<section class="baixo" id="prosp-sec" style="display:none;margin-top:12px"><div class="card lojas" style="grid-column:1/-1"><h2>Prospecção · Varejo <span>(mês · trabalho da vendedora)</span></h2><div class="prosp-tops" id="prosp-tops"></div><div style="overflow-x:auto;-webkit-overflow-scrolling:touch;margin-top:14px"><table class="vd" id="prosp-tab"></table></div><div id="prosp-upd" style="color:var(--muted);font-size:12px;margin-top:8px"></div></div></section>`;
   root.innerHTML = topo+painel+kpis+amostraCap+kpisFat+charts+ranks+vdia+prosp;
@@ -1087,6 +1158,10 @@ const _UV_CSS=`
 .uv-painel2 .seg{padding:3px}
 .uv-painel2 .seg button{padding:6px 13px;font-size:12.5px}
 .uv-painel2 .empresa-sel{font-size:12.5px;padding:7px 12px}
+.uv-fg.per{flex-direction:row;flex-wrap:wrap;align-items:center;gap:6px 8px}
+.uv-painel2 .ou{color:var(--muted);font-size:11px;margin:0 2px}
+.uv-mini{background:var(--bg2);border:1px solid var(--line);color:var(--txt);border-radius:999px;padding:6px 12px;font-size:12px;font-weight:700;cursor:pointer}
+.uv-mini:hover{border-color:var(--lime);color:var(--lime)}
 .seg button.seg-off{opacity:.45;cursor:not-allowed}
 .uv-fgrid{display:grid;grid-template-columns:repeat(5,1fr);gap:16px}
 .vbi-sg.col{display:flex;flex-direction:column;align-items:flex-start;gap:7px}

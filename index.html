@@ -587,7 +587,7 @@ async function _sbToken() {
 const EMPRESA_ID = 'rokbox_financeiro';
 
 // Versão visível no topo (ajuda a confirmar se o navegador pegou a última publicação)
-const APP_VERSION = 'v850/10-903';
+const APP_VERSION = 'v851/10-904';
 
 // ── AVISO DE VERSÃO NOVA + trava de salvar em ABA VELHA ───────────────────────────────────────
 // Se o site publicado estiver com versão MAIS NOVA que esta aba, mostra uma faixa "clique p/ atualizar"
@@ -2135,6 +2135,7 @@ let receitaLinks = {};       // { extratoId: receitaId } — crédito do extrato
 let recebPeriodoAnt = [];      // [recKey] — recebimentos sem pedido de período anterior: somem das pendências MAS contam no depósito do banco
 let recebDesvinculado = [];    // [recBaseKey] — recebimentos que o usuário zerou MANUALMENTE: o automático (por valor) não pode re-vincular
 let ligadosAutoReceb = [];     // [{rk, pedido, nome, valor, ts}] — recebimentos ligados SOZINHO (cliente+valor exato) na importação, com desfazer
+let _recLigadosVerTodas = false; // dentro da sessão: expandiu "ver todas" no quadro Ligados automaticamente
 let recebEntrada = [];         // [recBaseKey] — recebimentos marcados como ENTRADA/sinal: contam no pedido mas NÃO baixam boleto (chave estável, sobrevive à regeneração do extrato)
 let diasFechados = [];         // ['YYYY-MM-DD'] — dias fechados na conciliação bancária: sem alteração/exclusão (admin reabre)
 let mesesFechados = [];        // ['YYYY-MM'] — MÊS fechado: trava TUDO daquele mês (nada muda nem apaga). Aproveita diaFechado/contaTravadaPorFechamento (admin reabre)
@@ -9293,6 +9294,9 @@ function autoLigarClienteValor() {
   return novos.length;
 }
 function desfazerLigacaoAutoIdx(i) { const x = ligadosAutoReceb[i]; if (x) desfazerLigacaoAuto(x.rk); }
+// Recolher/expandir o quadro "Ligados automaticamente" (pref local, lembra a escolha). Recolher zera o "ver todas".
+function toggleRecLigados() { try { const o = localStorage.getItem('rk_recLigadosOpen') === '1'; localStorage.setItem('rk_recLigadosOpen', o ? '0' : '1'); if (o) _recLigadosVerTodas = false; } catch (e) {} renderRecebimentos(); }
+function recLigadosVerTodas() { _recLigadosVerTodas = true; renderRecebimentos(); }
 // Desfaz uma ligação automática (volta o recebimento a "sem pedido" e marca como manual pra não re-ligar sozinho).
 function desfazerLigacaoAuto(rk) {
   ligadosAutoReceb = ligadosAutoReceb.filter(x => x.rk !== rk);
@@ -9657,8 +9661,7 @@ function renderRecebimentos() {
       limpar: 'limparFiltrosReceb()',
       acoes: `<button class="btn ghost sm" onclick="toggleRecebManualBox()" title="Lançar um recebimento avulso/antigo (positivo) p/ fechar um pedido">➕ Recebimento manual</button>
         <button class="btn ghost sm" onclick="toggleEstornoManualBox()" title="Lançar um estorno que não vem no relatório (ex.: Braavo) como recebimento negativo">➖ Estorno manual</button>
-        <button class="btn ghost sm" onclick="removerRecebimentosDuplicados()" title="Removeu o mesmo relatório 2x? Mantém 1 de cada e tira as cópias (pelo ID da transação)">🧹 Remover duplicados</button>
-        <button class="btn danger sm" onclick="if(confirm('Limpar todos os recebimentos?')){recebimentosConsolidado=[];saveData('recebimentosConsolidado',recebimentosConsolidado);renderRecebimentos()}">🗑 Limpar</button>`,
+        <button class="btn ghost sm" onclick="removerRecebimentosDuplicados()" title="Removeu o mesmo relatório 2x? Mantém 1 de cada e tira as cópias (pelo ID da transação)">🧹 Remover duplicados</button>`,
       campos:
         fdRow('Gateway', `<select id="rr-gw" onchange="renderRecebimentos()"><option value="">Todos</option>${gws.map(g=>`<option value="${g}" ${g===fGw?'selected':''}>${g}</option>`).join('')}</select>`) +
         fdRow('Empresa', `<select id="rr-emp" onchange="renderRecebimentos()"><option value="">Todas</option>${empresas.map(e=>`<option value="${e}" ${e===fEmp?'selected':''}>${e}</option>`).join('')}</select>`) +
@@ -9684,12 +9687,21 @@ function renderRecebimentos() {
     ${(() => {
       if (!ligadosAutoReceb.length) return '';
       const _e = s => String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
-      return `<div style="background:var(--green-bg,#e6f4ea);border:1px solid var(--green,#1b7a3d);border-radius:10px;padding:10px 12px;margin:10px 0">
-        <div style="font-weight:700;font-size:13px;margin-bottom:6px">🔗 Ligados automaticamente (${ligadosAutoReceb.length}) — cliente e valor bateram sozinhos; confira</div>
-        ${ligadosAutoReceb.map((x,i) => `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;padding:3px 0;border-top:1px solid rgba(0,0,0,.06)">
+      const n = ligadosAutoReceb.length;
+      let aberto = false; try { aberto = localStorage.getItem('rk_recLigadosOpen') === '1'; } catch (e) {}  // começa RECOLHIDO; lembra a escolha (pref local)
+      const recentesPrimeiro = ligadosAutoReceb.map((x,i)=>i).reverse(); // índices, mais recente primeiro (ordem de inclusão)
+      const LIM = 20, limitar = aberto && !_recLigadosVerTodas && n > LIM;
+      const idxMostra = aberto ? (limitar ? recentesPrimeiro.slice(0, LIM) : recentesPrimeiro) : [];
+      const linhas = idxMostra.map(i => { const x = ligadosAutoReceb[i]; return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;padding:3px 0;border-top:1px solid rgba(0,0,0,.06)">
           <span>#${_e(x.pedido)} — ${_e((x.nome||'').slice(0,36))} · <strong>${fmtVal(x.valor||0)}</strong></span>
           <button class="btn ghost sm" style="font-size:11px;padding:1px 7px;color:var(--red)" onclick="desfazerLigacaoAutoIdx(${i})" title="Desfaz esta ligação (o recebimento volta a 'sem pedido' e não religa sozinho)">↩ desfazer</button>
-        </div>`).reverse().join('')}
+        </div>`; }).join('');
+      const verTodas = limitar ? `<div style="text-align:center;margin-top:8px"><button class="btn ghost sm" style="font-size:11px" onclick="recLigadosVerTodas()">ver todas (${n})</button></div>` : '';
+      return `<div style="background:var(--green-bg,#e6f4ea);border:1px solid var(--green,#1b7a3d);border-radius:10px;padding:10px 12px;margin:10px 0">
+        <div style="font-weight:700;font-size:13px;${aberto?'margin-bottom:6px':''};cursor:pointer;display:flex;align-items:center;gap:6px" onclick="toggleRecLigados()" title="Mostrar/ocultar os recebimentos ligados automaticamente">
+          <span style="font-size:11px;opacity:.8">${aberto?'▾':'▸'}</span><span>🔗 Ligados automaticamente (${n})${aberto?' — cliente e valor bateram sozinhos; confira':''}</span>
+        </div>
+        ${linhas}${verTodas}
       </div>`;
     })()}
     ${vis.length===0 ? '<div class="empty"><div class="e-icon">💳</div>Nenhum recebimento carregado</div>' : `
