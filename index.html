@@ -587,7 +587,7 @@ async function _sbToken() {
 const EMPRESA_ID = 'rokbox_financeiro';
 
 // Versão visível no topo (ajuda a confirmar se o navegador pegou a última publicação)
-const APP_VERSION = 'v849/10-902';
+const APP_VERSION = 'v850/10-903';
 
 // ── AVISO DE VERSÃO NOVA + trava de salvar em ABA VELHA ───────────────────────────────────────
 // Se o site publicado estiver com versão MAIS NOVA que esta aba, mostra uma faixa "clique p/ atualizar"
@@ -13447,13 +13447,24 @@ function linkExtratoInline(id) {
   renderExtrato();
 }
 
+// (GUARDA c) Crédito de operadora/gateway (PayPal, Braavo, Barte, Pagaleve, Pagar.me, Mercado Pago, Stone,
+// Cielo, GetNet, PagSeguro, Rede, iFood…) NUNCA é auto-vinculado a pedido por valor: ele é um REPASSE e vai
+// pela Conciliação de gateway (repasseLinks). Casar "por valor" um repasse com um pedido foi o que grudou o
+// crédito Pagaleve de 27/11 no #40526. Palavra do extrato manda (t.memo).
+function _ehCreditoGatewayAuto(t) {
+  if (typeof gatewayDoCredito === 'function' && gatewayDoCredito(t)) return true; // PayPal/Braavo/Barte/Boleto/Rede
+  const m = (t.memo || '').toLowerCase();
+  return /pagaleve|pay\s?pal|braavo|barte|pagar\.?\s?me\b|pagarme|mercado\s?pago|mercadopago|\bstone\b|\bcielo\b|getnet|\bpagseguro\b|i\s?food/.test(m);
+}
+
 // Vincula automaticamente os créditos com correspondência única e clara:
 // valor batendo (±0,10) com exatamente UM pedido PIX em aberto.
 // Casos ambíguos (vários pedidos com mesmo valor) ficam para vínculo manual.
 function autoVincularExtrato() {
   const creditos = extratoBancario.filter(t => t.valor > 0 && !extratoLinks[t.id]
     && !(typeof diaFechado === 'function' && diaFechado(t.data, t.banco))
-    && !(typeof _mesCongeladoCR === 'function' && _mesCongeladoCR(t.data))); // nunca auto-vincula crédito de mês/dia fechado
+    && !(typeof _mesCongeladoCR === 'function' && _mesCongeladoCR(t.data))   // nunca auto-vincula crédito de mês/dia fechado
+    && !_ehCreditoGatewayAuto(t));                                           // (c) crédito de gateway vai pela conciliação de repasse, nunca por valor
   // Pedidos já usados em algum vínculo (evita 2 créditos no mesmo pedido)
   const usados = new Set(
     Object.values(extratoLinks).flatMap(l => String(l.pedido).split(',').map(s => s.trim()))
@@ -13462,16 +13473,36 @@ function autoVincularExtrato() {
   // também os pedidos do modelo novo, que não têm linha de forma.
   const _recPorPed = {};
   recebimentosConsolidado.forEach(r => { if (r._estornoChave) return; const ps = String(r.nped || '').split(',').map(s => s.trim()).filter(Boolean); if (!ps.length) return; const v = (r.bruto != null ? r.bruto : (r.liq || 0)) / ps.length; ps.forEach(pid => { _recPorPed[pid] = (_recPorPed[pid] || 0) + v; }); });
+  // (GUARDA b) Devolução já abatida por pedido: o "em aberto" tem que descontar a devolução (senão uma troca
+  // totalmente abatida, como o #40526, aparece com valor "a receber" e casa por valor com um crédito qualquer).
+  const _devPorPed = (() => { try { return devolPorPedidoMap().porPed || {}; } catch (e) { return {}; } })();
+  const _emAberto = p => +((p.valor || 0) - (_recPorPed[String(p.id)] || 0) - (_devPorPed[String(p.id)] || 0)).toFixed(2);
   const _pedsComForma = new Set(formaPagamento.map(f => String(f.pedido)));
   const cashAbertos = pedidos.filter(p => {
     if (_pedsComForma.has(String(p.id))) return false;
     const cls = getClassificacao(p); if (cls.naoAplicavel) return false;
-    const op = (cls.operacao || '').toLowerCase(); if (op && op !== 'venda' && op !== 'troca' && op !== '') return false;
+    const op = (cls.operacao || '').toLowerCase(); if (op && op !== 'venda' && op !== '') return false; // (b) só VENDA no cash-first (fora troca/amostra/brinde/garantia)
     if (SITUACOES_NAO_APLICAVEL.includes((p.situacao || '').toLowerCase())) return false;
-    return (p.valor || 0) - (_recPorPed[String(p.id)] || 0) > 0.5;
-  }).map(p => ({ pedido: String(p.id), valor: +((p.valor || 0) - (_recPorPed[String(p.id)] || 0)).toFixed(2) }));
+    return _emAberto(p) > 0.5;
+  }).map(p => ({ pedido: String(p.id), valor: _emAberto(p) }));
   let n = 0;
   creditos.forEach(t => {
+    const _mesCred = (typeof mesKeyOf === 'function') ? mesKeyOf(t.data) : null;
+    // (GUARDA a+b) por pedido candidato — vale pros DOIS caminhos (forma e cash-first):
+    //  a) nunca liga a pedido de mês FECHADO, nem a pedido de mês ANTERIOR ao do crédito;
+    //  b) nunca liga a troca/amostra/brinde/garantia/não-venda.
+    const _pedLigavel = (pid) => {
+      const ped = pedidos.find(p => String(p.id) === String(pid));
+      if (!ped) return false;                                                  // pedido não carregado: não arrisca
+      const cls = getClassificacao(ped);
+      if (cls.naoAplicavel) return false;                                      // (b) não-venda
+      const op = (cls.operacao || '').toLowerCase();
+      if (op && op !== 'venda' && op !== '') return false;                     // (b) troca/amostra/brinde/garantia
+      if (typeof _mesCongeladoCR === 'function' && _mesCongeladoCR(ped.data)) return false; // (a) pedido de mês fechado
+      const _mesPed = (typeof mesKeyOf === 'function') ? mesKeyOf(ped.data) : null;
+      if (_mesCred && _mesPed && _mesPed < _mesCred) return false;             // (a) pedido de mês anterior ao do crédito
+      return true;
+    };
     const candidatos = formaPagamento.filter(f => {
       const c = classificaForma(f.descricao);
       if (c.categoria !== 'Pix (Extrato/OFX)') return false;
@@ -13484,7 +13515,7 @@ function autoVincularExtrato() {
     const unicos = new Set(candidatos.map(f => String(f.pedido)));
     // Junta os cash-first que batem exato (não repete os que já vieram por forma nem os já usados)
     cashAbertos.forEach(c => { if (Math.abs(c.valor - t.valor) <= 0.10 && !usados.has(c.pedido)) unicos.add(c.pedido); });
-    const arr = [...unicos].filter(p => !usados.has(p));
+    const arr = [...unicos].filter(p => !usados.has(p) && _pedLigavel(p));
     if (arr.length === 1) { // exatamente 1 pedido bate o valor → sem ambiguidade
       extratoLinks[t.id] = { pedido: arr[0] };
       usados.add(arr[0]);
