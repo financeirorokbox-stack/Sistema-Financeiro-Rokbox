@@ -587,7 +587,7 @@ async function _sbToken() {
 const EMPRESA_ID = 'rokbox_financeiro';
 
 // Versão visível no topo (ajuda a confirmar se o navegador pegou a última publicação)
-const APP_VERSION = 'v852/10-905';
+const APP_VERSION = 'v853/10-906';
 
 // ── AVISO DE VERSÃO NOVA + trava de salvar em ABA VELHA ───────────────────────────────────────
 // Se o site publicado estiver com versão MAIS NOVA que esta aba, mostra uma faixa "clique p/ atualizar"
@@ -4620,6 +4620,10 @@ function toggleComConferido(pedId, checked) {
   if (tr) { tr.style.background = checked ? '#eafaf0' : ''; if (tr.lastElementChild) tr.lastElementChild.style.background = checked ? '#eafaf0' : 'var(--card)'; }
   const cnt = document.getElementById('com-conf-cnt');
   if (cnt) cnt.textContent = Object.keys(comConferido).length;
+  // Atualiza NA HORA o quadro "Fechar comissão por vendedor" (valor, "X de Y", "N sem ✓ · R$ de fora")
+  // re-renderizando SÓ esse bloco — não mexe na tabela (preserva rolagem e o foco do checkbox clicado).
+  const q = document.getElementById('quadroFecharComissao');
+  if (q) q.innerHTML = _quadroFecharComissaoHTML();
 }
 // Ordenação clicável da tabela de Comissão.
 let comSort = { col: 'pedido', dir: 'desc' };
@@ -4975,6 +4979,22 @@ function ehBoletoPed(p) {
   if (ov) return ov === 'Boleto Itaú';
   return formaPagamento.some(f => String(f.pedido) === String(p.id) && classificaForma(f.descricao).categoria === 'Boleto Itaú');
 }
+// HTML do quadro "Fechar comissão por vendedor". Separado p/ re-renderizar SÓ esse bloco quando
+// marca/desmarca um ✓ (toggleComConferido), sem redesenhar a tela toda (preserva rolagem e foco).
+function _quadroFecharComissaoHTML() {
+  const per = comPeriodoInfo();
+  const vs = vendedores.map(v => ({ v, ...comissaoTotalVendedor(v) })).filter(x => x.qtdAll > 0 || comissaoFechada[x.v + '§' + per.key]);
+  if (!vs.length) return '<div style="font-size:12px;color:var(--muted)">Nenhum vendedor com comissão no período.</div>';
+  vs.sort((a, b) => (b.total - a.total) || (b.totalAll - a.totalAll));
+  return `<div class="table-wrap" style="max-width:720px"><table><thead><tr><th>Vendedor</th><th style="text-align:right">Comissão</th><th style="text-align:right">Pedidos</th><th>Status</th><th></th></tr></thead><tbody>` +
+    vs.map(x => { const key = x.v + '§' + per.key; const fech = comissaoFechada[key]; const vjs = x.v.replace(/\\/g, '\\\\').replace(/'/g, "\\'"); return `<tr>
+      <td><strong>${x.v}</strong></td>
+      <td style="text-align:right;font-weight:700;color:var(--green)">${fmtVal(fech ? fech.total : x.total)}</td>
+      <td style="text-align:right;color:var(--muted)">${fech ? fech.qtd : `${x.qtdConf} de ${x.qtdAll} conferidos${x.semConf > 0 ? `<br><span style="font-size:10px;color:var(--amber)" title="Ficam de fora até você marcar o ✓">${x.semConf} sem ✓ · ${fmtVal(x.comissaoSemConf)} de fora</span>` : ''}`}</td>
+      <td>${fech ? `<span class="badge" style="background:var(--green);color:#fff">✓ fechado</span> <span style="font-size:11px;color:var(--muted)">${fech.periodo}</span>` : '<span style="font-size:11px;color:var(--muted)">em aberto</span>'}</td>
+      <td style="text-align:right">${fech ? `<button class="btn ghost sm" style="color:var(--amber)" onclick="reabrirComissaoVendedor('${vjs}')" title="Tira a comissão da Folha e reabre">↩ Reabrir</button>` : `<button class="btn primary sm" onclick="fecharComissaoVendedor('${vjs}')" title="Lança a comissão no campo Comissão da Folha (RH) do funcionário">✔ Fechar → Folha</button>`}</td>
+    </tr>`; }).join('') + `</tbody></table></div>`;
+}
 function renderComissao() {
   setDateFilterRender(renderComissao);
   const el = document.getElementById('v-comissao');
@@ -5188,20 +5208,7 @@ function renderComissao() {
 
     <div class="section-title" style="margin-top:28px">🧾 Fechar comissão por vendedor</div>
     <div style="font-size:12px;color:var(--muted);margin-bottom:10px"><strong>Soma só os pedidos marcados ✓ conferido</strong> do vendedor no período (<strong>${comPeriodoInfo().label}</strong>) e lança no campo <strong>Comissão</strong> da <a href="#" onclick="setView('rh');return false" style="color:var(--accent)">Folha (RH)</a> do funcionário. A <strong>faixa da meta</strong> continua calculada sobre <strong>todos</strong> os pedidos do mês — o ✓ só decide o que entra no valor a pagar. Depois, na aba RH, clique <strong>Gerar folha</strong> — a comissão vira pagamento no Contas a Pagar dia 05, junto com o salário. Use <strong>↩ Reabrir</strong> para desfazer. <em>(Filtre por 1 mês + 1 ano no Período pra habilitar.)</em></div>
-    ${(() => {
-      const per = comPeriodoInfo();
-      const vs = vendedores.map(v => ({ v, ...comissaoTotalVendedor(v) })).filter(x => x.qtdAll > 0 || comissaoFechada[x.v + '§' + per.key]);
-      if (!vs.length) return '<div style="font-size:12px;color:var(--muted)">Nenhum vendedor com comissão no período.</div>';
-      vs.sort((a, b) => (b.total - a.total) || (b.totalAll - a.totalAll));
-      return `<div class="table-wrap" style="max-width:720px"><table><thead><tr><th>Vendedor</th><th style="text-align:right">Comissão</th><th style="text-align:right">Pedidos</th><th>Status</th><th></th></tr></thead><tbody>` +
-        vs.map(x => { const key = x.v + '§' + per.key; const fech = comissaoFechada[key]; const vjs = x.v.replace(/\\/g, '\\\\').replace(/'/g, "\\'"); return `<tr>
-          <td><strong>${x.v}</strong></td>
-          <td style="text-align:right;font-weight:700;color:var(--green)">${fmtVal(fech ? fech.total : x.total)}</td>
-          <td style="text-align:right;color:var(--muted)">${fech ? fech.qtd : `${x.qtdConf} de ${x.qtdAll} conferidos${x.semConf > 0 ? `<br><span style="font-size:10px;color:var(--amber)" title="Ficam de fora até você marcar o ✓">${x.semConf} sem ✓ · ${fmtVal(x.comissaoSemConf)} de fora</span>` : ''}`}</td>
-          <td>${fech ? `<span class="badge" style="background:var(--green);color:#fff">✓ fechado</span> <span style="font-size:11px;color:var(--muted)">${fech.periodo}</span>` : '<span style="font-size:11px;color:var(--muted)">em aberto</span>'}</td>
-          <td style="text-align:right">${fech ? `<button class="btn ghost sm" style="color:var(--amber)" onclick="reabrirComissaoVendedor('${vjs}')" title="Tira a comissão da Folha e reabre">↩ Reabrir</button>` : `<button class="btn primary sm" onclick="fecharComissaoVendedor('${vjs}')" title="Lança a comissão no campo Comissão da Folha (RH) do funcionário">✔ Fechar → Folha</button>`}</td>
-        </tr>`; }).join('') + `</tbody></table></div>`;
-    })()}
+    <div id="quadroFecharComissao">${_quadroFecharComissaoHTML()}</div>
 
     <div class="section-title" style="margin-top:28px">💼 Outros (% sobre uma base)</div>
     <div style="font-size:12px;color:var(--muted);margin-bottom:10px">Base = soma das bases <strong>automáticas</strong> dos pedidos do período (Total ou de um segmento) — <strong>não</strong> considera os ajustes manuais ✎ de base (que servem só p/ acertar a comissão de um vendedor pontual). Cadastre em <a href="#" onclick="setView('cadastro');return false" style="color:var(--accent)">Cadastro → Comissão Outros</a>.</div>

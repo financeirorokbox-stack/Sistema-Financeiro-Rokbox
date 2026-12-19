@@ -125,3 +125,66 @@ test('Fechar confirmando: grava só os conferidos e a lista de ids em comissaoFe
   expect(r.pedidos).toEqual(['p1', 'p2']);
   expect(erros, 'console limpo: ' + JSON.stringify(erros)).toEqual([]);
 });
+
+// ── Atualização NA HORA do quadro ao marcar/desmarcar um ✓ (toggleComConferido) ───────────────
+// Monta o quadro num container #quadroFecharComissao e usa a função real toggleComConferido.
+// Desmarcar 1 pedido deve derrubar o valor do vendedor no quadro na hora (sem F5); remarcar volta.
+async function montarQuadro(page, conf) {
+  return page.evaluate((conf) => {
+    window.pctPorFaixa = () => null;      // dezembro sem meta -> sem faixa (usa o _pct do pedido)
+    window.metaDoVendedor = () => 0;
+    window.saveData = () => {};           // não persistir/gerar ruído no teste
+    comissaoExcecoes = []; pctOverride = {}; comissaoFechada = {};
+    vendedores = ['Karen'];
+    pedidos = [
+      { id: 'p1', _vend: 'Karen', _op: 'venda', _base: 1000, _pct: 0.03, situacao: 'atendido', data: '2026-12-10' },
+      { id: 'p2', _vend: 'Karen', _op: 'venda', _base: 1000, _pct: 0.03, situacao: 'atendido', data: '2026-12-10' },
+      { id: 'p3', _vend: 'Karen', _op: 'venda', _base: 1000, _pct: 0.03, situacao: 'atendido', data: '2026-12-10' },
+    ];
+    comConferido = Object.assign({}, conf);
+    dateFilter = { ano: [2026], mes: [12], dia: [], de: '', ate: '' };
+    let d = document.getElementById('quadroFecharComissao');
+    if (!d) { d = document.createElement('div'); d.id = 'quadroFecharComissao'; document.body.appendChild(d); }
+    d.innerHTML = _quadroFecharComissaoHTML();
+  }, conf);
+}
+// Lê do quadro a comissão (cél. 2) e o texto de "X de Y / sem ✓" (cél. 3) da linha da Karen.
+async function lerQuadro(page) {
+  return page.evaluate(() => {
+    const row = document.querySelector('#quadroFecharComissao tbody tr');
+    if (!row) return null;
+    const td = row.querySelectorAll('td');
+    return { comissao: (td[1].textContent || '').trim(), pedidos: (td[2].textContent || '').replace(/\s+/g, ' ').trim() };
+  });
+}
+
+test('Marcar/desmarcar um ✓ atualiza o quadro NA HORA (sem F5)', async ({ page }) => {
+  const erros = await abrir(page);
+  await montarQuadro(page, { p1: true, p2: true, p3: true });
+  // Começo: 3 conferidos -> 3 x 1000 x 3% = 90,00; "3 de 3".
+  let q = await lerQuadro(page);
+  expect(q).not.toBeNull();
+  expect(q.comissao).toContain('90,00');
+  expect(q.pedidos).toContain('3 de 3');
+  expect(q.pedidos).not.toContain('sem ✓');
+
+  // Desmarca p2 pela função REAL -> quadro cai NA HORA para 60,00; "2 de 3" + "1 sem ✓ · R$ 30,00 de fora".
+  await page.evaluate(() => toggleComConferido('p2', false));
+  q = await lerQuadro(page);
+  expect(q.comissao).toContain('60,00');
+  expect(q.pedidos).toContain('2 de 3');
+  expect(q.pedidos).toContain('1 sem ✓');
+  expect(q.pedidos).toContain('30,00');
+  // E o estado gravado reflete o desmarque.
+  expect(await page.evaluate(() => !!comConferido.p2)).toBe(false);
+
+  // Remarca p2 -> volta para 90,00; "3 de 3", sem aviso.
+  await page.evaluate(() => toggleComConferido('p2', true));
+  q = await lerQuadro(page);
+  expect(q.comissao).toContain('90,00');
+  expect(q.pedidos).toContain('3 de 3');
+  expect(q.pedidos).not.toContain('sem ✓');
+  expect(await page.evaluate(() => !!comConferido.p2)).toBe(true);
+
+  expect(erros, 'console limpo: ' + JSON.stringify(erros)).toEqual([]);
+});
