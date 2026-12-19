@@ -134,12 +134,14 @@ async function montarQuadro(page, conf) {
     window.pctPorFaixa = () => null;      // dezembro sem meta -> sem faixa (usa o _pct do pedido)
     window.metaDoVendedor = () => 0;
     window.saveData = () => {};           // não persistir/gerar ruído no teste
-    comissaoExcecoes = []; pctOverride = {}; comissaoFechada = {};
-    vendedores = ['Karen'];
+    comissaoExcecoes = []; pctOverride = {}; comissaoFechada = {}; vendedorOverride = {};
+    // NÃO definir window.vendedores: o quadro tem que montar a lista sozinho (via _vendedoresComissao,
+    // a partir de p.vendedor). Se alguém voltar a referenciar um "vendedores" que só existe dentro do
+    // renderComissao, isto estoura ReferenceError e o teste pega.
     pedidos = [
-      { id: 'p1', _vend: 'Karen', _op: 'venda', _base: 1000, _pct: 0.03, situacao: 'atendido', data: '2026-12-10' },
-      { id: 'p2', _vend: 'Karen', _op: 'venda', _base: 1000, _pct: 0.03, situacao: 'atendido', data: '2026-12-10' },
-      { id: 'p3', _vend: 'Karen', _op: 'venda', _base: 1000, _pct: 0.03, situacao: 'atendido', data: '2026-12-10' },
+      { id: 'p1', vendedor: 'Karen', _vend: 'Karen', _op: 'venda', _base: 1000, _pct: 0.03, situacao: 'atendido', data: '2026-12-10' },
+      { id: 'p2', vendedor: 'Karen', _vend: 'Karen', _op: 'venda', _base: 1000, _pct: 0.03, situacao: 'atendido', data: '2026-12-10' },
+      { id: 'p3', vendedor: 'Karen', _vend: 'Karen', _op: 'venda', _base: 1000, _pct: 0.03, situacao: 'atendido', data: '2026-12-10' },
     ];
     comConferido = Object.assign({}, conf);
     dateFilter = { ano: [2026], mes: [12], dia: [], de: '', ate: '' };

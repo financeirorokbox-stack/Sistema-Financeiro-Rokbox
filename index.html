@@ -587,7 +587,7 @@ async function _sbToken() {
 const EMPRESA_ID = 'rokbox_financeiro';
 
 // Versão visível no topo (ajuda a confirmar se o navegador pegou a última publicação)
-const APP_VERSION = 'v853/10-906';
+const APP_VERSION = 'v854/10-907';
 
 // ── AVISO DE VERSÃO NOVA + trava de salvar em ABA VELHA ───────────────────────────────────────
 // Se o site publicado estiver com versão MAIS NOVA que esta aba, mostra uma faixa "clique p/ atualizar"
@@ -4979,11 +4979,16 @@ function ehBoletoPed(p) {
   if (ov) return ov === 'Boleto Itaú';
   return formaPagamento.some(f => String(f.pedido) === String(p.id) && classificaForma(f.descricao).categoria === 'Boleto Itaú');
 }
+// Lista de vendedores da Comissão (nomes dos pedidos + overrides). Usada pelo renderComissao E pelo
+// quadro; precisa ser função de módulo p/ _quadroFecharComissaoHTML enxergar (não pode ser const local).
+function _vendedoresComissao() {
+  return [...new Set([...pedidos.map(p => p.vendedor || 'Sem vendedor'), ...Object.values(vendedorOverride)])].filter(Boolean).sort();
+}
 // HTML do quadro "Fechar comissão por vendedor". Separado p/ re-renderizar SÓ esse bloco quando
 // marca/desmarca um ✓ (toggleComConferido), sem redesenhar a tela toda (preserva rolagem e foco).
 function _quadroFecharComissaoHTML() {
   const per = comPeriodoInfo();
-  const vs = vendedores.map(v => ({ v, ...comissaoTotalVendedor(v) })).filter(x => x.qtdAll > 0 || comissaoFechada[x.v + '§' + per.key]);
+  const vs = _vendedoresComissao().map(v => ({ v, ...comissaoTotalVendedor(v) })).filter(x => x.qtdAll > 0 || comissaoFechada[x.v + '§' + per.key]);
   if (!vs.length) return '<div style="font-size:12px;color:var(--muted)">Nenhum vendedor com comissão no período.</div>';
   vs.sort((a, b) => (b.total - a.total) || (b.totalAll - a.totalAll));
   return `<div class="table-wrap" style="max-width:720px"><table><thead><tr><th>Vendedor</th><th style="text-align:right">Comissão</th><th style="text-align:right">Pedidos</th><th>Status</th><th></th></tr></thead><tbody>` +
@@ -5000,7 +5005,7 @@ function renderComissao() {
   const el = document.getElementById('v-comissao');
   if (!el) return;
   const fVend = el.querySelector('#com-vend')?.value || '';
-  const vendedores = [...new Set([...pedidos.map(p => p.vendedor || 'Sem vendedor'), ...Object.values(vendedorOverride)])].filter(Boolean).sort();
+  const vendedores = _vendedoresComissao();
   // Devolução abate o PEDIDO DO CRÉDITO (com cap no valor do pedido; sobra vai ao próximo).
   const devolPorPed = devolPorPedidoMap().porPed;
   const peds = pedidos.filter(p => {
