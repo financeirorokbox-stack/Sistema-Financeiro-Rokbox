@@ -587,7 +587,7 @@ async function _sbToken() {
 const EMPRESA_ID = 'rokbox_financeiro';
 
 // Versão visível no topo (ajuda a confirmar se o navegador pegou a última publicação)
-const APP_VERSION = 'v856/10-909';
+const APP_VERSION = 'v857/10-910';
 
 // ── AVISO DE VERSÃO NOVA + trava de salvar em ABA VELHA ───────────────────────────────────────
 // Se o site publicado estiver com versão MAIS NOVA que esta aba, mostra uma faixa "clique p/ atualizar"
@@ -9174,6 +9174,8 @@ function _perguntarGatewayReceb(nomeArq) {
   const m = { 'paypal': 'PayPal', 'braavo': 'BraavoPay', 'braavopay': 'BraavoPay', 'braavo pay': 'BraavoPay', 'rede': 'Rede', 'pagar.me': 'Pagar.me', 'pagarme': 'Pagar.me', 'pagar me': 'Pagar.me', 'barte': 'Barte', 'boleto': 'Boleto' };
   return m[esc.toLowerCase()] || esc;
 }
+// Status da Rede que CONTAM como venda efetivada (comparação exata, lowercase+trim+sem acento).
+const _REDE_STATUS_OK = new Set(['aprovada', 'pago', 'paga', 'em processamento', 'agendada', 'estorno']);
 // Lê o relatório da Rede e AGREGA por venda (mesmo nº de pedido Rede + NSU): soma as parcelas em 1 recebimento.
 // nped fica vazio (o nº da Rede não é o nº do seu pedido) → entra como "sem pedido" p/ você vincular.
 function parseRedeSheet(wb, target) {
@@ -9209,8 +9211,12 @@ function parseRedeSheet(wb, target) {
       const bruto = ci.bruto >= 0 ? num(row[ci.bruto]) : 0;
       let liq = ci.liq >= 0 ? num(row[ci.liq]) : 0;
       if (!bruto && !liq) continue;
-      const status = String(ci.status >= 0 ? (row[ci.status] || '') : '').toLowerCase();
-      if (status.includes('cancel') || status.includes('contest') || status.includes('reprovad') || status.includes('negad') || status.includes('estornad')) continue;
+      // Só vendas EFETIVADAS, por comparação EXATA do status (lowercase + trim + sem acento), nunca por pedaço
+      // de palavra (senão "aguardando pagamento" casaria "pago" e "estornada" casaria "estorno"). Ficam de fora
+      // "expirado" (Pix não pago), "negada", "cancelada", "estornada", "reprovada", "contestada", vazio, etc.
+      // O relatório de RECEBÍVEIS não traz coluna de status (ci.status<0) → segue como hoje, sem filtrar.
+      const status = String(ci.status >= 0 ? (row[ci.status] || '') : '').toLowerCase().trim().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      if (ci.status >= 0 && !_REDE_STATUS_OK.has(status)) continue;
       let taxa = ci.taxa >= 0 ? num(row[ci.taxa]) : 0;
       // Matemática exata: o líquido é a fonte da verdade. Se veio, a taxa = bruto - líquido
       // (a coluna de taxa às vezes traz só o MDR, sem o recebimento automático).
