@@ -587,7 +587,7 @@ async function _sbToken() {
 const EMPRESA_ID = 'rokbox_financeiro';
 
 // Versão visível no topo (ajuda a confirmar se o navegador pegou a última publicação)
-const APP_VERSION = 'v854/10-907';
+const APP_VERSION = 'v855/10-908';
 
 // ── AVISO DE VERSÃO NOVA + trava de salvar em ABA VELHA ───────────────────────────────────────
 // Se o site publicado estiver com versão MAIS NOVA que esta aba, mostra uma faixa "clique p/ atualizar"
@@ -3812,7 +3812,7 @@ function renderPedidosTable() {
       <td><strong>#${p.id}</strong></td>
       <td>${p.nome}</td>
       <td>${p.empresa ? `<span class="badge info">${p.empresa}</span>` : '—'}</td>
-      <td>${p.loja||'—'} <button class="btn ghost sm" onclick="editarLoja('${p.id}',this)" style="font-size:10px;padding:1px 5px">✏</button></td>
+      <td>${p.loja||'—'} <button class="btn ghost sm" onclick="editarLoja('${p.id}',this)" style="font-size:10px;padding:1px 5px">✏</button>${lojaFixes[p.id]!=null ? ` <span title="Loja ajustada à mão — vence o Bling" style="font-size:10px;color:var(--amber)">✎ à mão</span> <button class="btn ghost sm" onclick="desfazerLojaFix('${p.id}')" style="font-size:10px;padding:1px 5px" title="Voltar a usar a loja do Bling (apaga o ajuste manual)">↩ Bling</button>` : ''}</td>
       <td>${p.vendedor||'<span style="color:var(--amber)">sem vendedor</span>'} <button class="btn ghost sm" onclick="editarVendedor('${p.id}',this)" style="font-size:10px;padding:1px 5px">✏</button></td>
       <td>${opBadge}</td>
       <td>${fmtDate(p.data)}</td>
@@ -3854,6 +3854,26 @@ function salvarLojaInline(id) {
   saveData('lojaFixes', lojaFixes);
   const p = pedidos.find(p=>p.id===String(id));
   if (p) p.loja = val;
+  saveData('pedidos', pedidos);
+  renderPedidosTable();
+}
+// Loja final no sync do Bling. REGRA (Elaine, 21/12): a correção manual (lojaFixes) VENCE o Bling —
+// ela não consegue mudar a loja no Bling, então a troca dela no Gestão manda. Sem correção manual,
+// usa a loja do Bling quando mapeada; vazia ou não-mapeada ("loja#..") → null (não mexe aqui).
+function _lojaFinalSync(num, lB) {
+  const fix = lojaFixes[num];
+  if (fix != null) return fix;                 // manual vence sempre (venha o Bling vazio ou outra loja)
+  if (lB && !/^loja#/.test(lB)) return lB;     // Bling mapeado
+  return null;                                 // vazio / não-mapeado → trata fora
+}
+// Botão "voltar a usar a loja do Bling": apaga o lojaFixes do pedido e volta à loja que o Bling reportou.
+function desfazerLojaFix(id) {
+  const p = pedidos.find(p => String(p.id) === String(id)); if (!p) return;
+  const bling = (p._lojaBling != null ? p._lojaBling : '');
+  if (!confirm('Voltar a usar a loja do Bling no pedido #' + id + '?' + (bling ? ('\n\nVai usar: ' + bling) : '\n\n(O Bling não informou loja; vai ficar sem loja até o próximo sync.)'))) return;
+  delete lojaFixes[id];
+  saveData('lojaFixes', lojaFixes);
+  p.loja = bling;
   saveData('pedidos', pedidos);
   renderPedidosTable();
 }
@@ -21033,12 +21053,21 @@ async function _impBlingConta(ricoKey, detKey, empresa, flag) {
         }
         if (Math.abs((+ex.valor || 0) - (+r.valor || 0)) > 0.005) { _blingLog({ pedido: num, conta: empresa, campo: 'valor', de: +ex.valor || 0, para: +r.valor || 0, resultado: 'aplicado', motivo: '' }); ex.valor = +r.valor || 0; mud = true; } // mês ABERTO usa o TOTAL do Bling exato (até centavo), sem recalcular — ex.: #41293 185,39→185,41, #41326 1.149,45→1.149,44
         if (Math.abs((+ex.frete || 0) - (+r.frete || 0)) > 0.005) { ex.frete = +r.frete || 0; mud = true; }
-        // LOJA e VENDEDOR: BLING VENCE, inclusive sobre correção manual (Elaine: Bling é a fonte da verdade).
-        // ÚNICA exceção TÉCNICA: valor NÃO-MAPEADO ("loja#<id>"/"Vend <id>"/"(sem)") não sobrescreve — a tabela de
-        // tradução da Edge ainda não conhece essa loja/vendedor, então vem o id cru, não um nome. Ao vencer, remove
-        // a correção manual (senão o load — linha ~17003 — reaplicaria e reverteria o Bling).
+        // LOJA: a correção manual (lojaFixes) VENCE o Bling (Elaine 21/12: ela não consegue mudar a loja no
+        // Bling, então a troca dela no Gestão manda — venha o Bling vazio ou com outra loja). Guarda o que o
+        // Bling reporta em _lojaBling só p/ o botão "voltar a usar a loja do Bling". VENDEDOR abaixo segue Bling.
+        // Exceção TÉCNICA (sem correção manual): loja NÃO-MAPEADA ("loja#<id>") não sobrescreve e vai p/ Pendências.
         const lB = r.loja || '';
-        if (lB && !/^loja#/.test(lB) && ex.loja !== lB) { _blingLog({ pedido: num, conta: empresa, campo: 'loja', de: ex.loja || '', para: lB, resultado: 'aplicado', motivo: (lojaFixes[num] != null ? 'Bling vence correção manual' : '') }); ex.loja = lB; mud = true; if (lojaFixes[num] != null) { delete lojaFixes[num]; _lojaFixesMud = true; } }
+        const lojaFinal = _lojaFinalSync(num, lB); // manual vence; senão Bling mapeado; senão null
+        if (lojaFixes[num] != null) {
+          if (lB && !/^loja#/.test(lB)) ex._lojaBling = lB; // guarda a loja do Bling p/ o "desfazer"
+          if (lB && !/^loja#/.test(lB) && lB !== lojaFixes[num] && ex._lojaManualAvisado !== lB) {
+            ex._lojaManualAvisado = lB; mud = true; // loga só quando o Bling MUDA (não a cada poll), pra conferência
+            _blingLog({ pedido: num, conta: empresa, campo: 'loja', de: lB, para: lojaFixes[num], resultado: 'bloqueado', motivo: 'mantida loja manual (Bling não vence loja ajustada à mão)' });
+          }
+          if (ex.loja !== lojaFinal) { ex.loja = lojaFinal; mud = true; } // garante a loja manual aplicada
+        }
+        else if (lojaFinal != null && ex.loja !== lojaFinal) { _blingLog({ pedido: num, conta: empresa, campo: 'loja', de: ex.loja || '', para: lojaFinal, resultado: 'aplicado', motivo: '' }); ex.loja = lojaFinal; mud = true; }
         else if (lB && /^loja#/.test(lB) && !_blingUnmapSeen.has('loja|' + lB)) { _blingUnmapSeen.add('loja|' + lB); _blingLog({ pedido: num, conta: empresa, campo: 'loja', de: ex.loja || '', para: lB, resultado: 'bloqueado', motivo: 'loja nova NÃO mapeada na tabela da Edge (incluir no bling-sync)' }); _blingPend({ chave: 'loja-nao-mapeada|' + lB, conta: empresa, pedido: num, tipo: 'Loja nova não mapeada na Edge (incluir ' + lB + ' no bling-sync)', detalhe: lB }); }
         const vB = r.vendedor || '';
         if (vB && vB !== '(sem)' && !/^Vend\s/.test(vB) && ex.vendedor !== vB) { _blingLog({ pedido: num, conta: empresa, campo: 'vendedor', de: ex.vendedor || '', para: vB, resultado: 'aplicado', motivo: (vendedorFixes[num] != null ? 'Bling vence correção manual' : '') }); ex.vendedor = vB; mud = true; if (vendedorFixes[num] != null) { delete vendedorFixes[num]; _vendFixesMud = true; } }
