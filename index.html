@@ -587,7 +587,7 @@ async function _sbToken() {
 const EMPRESA_ID = 'rokbox_financeiro';
 
 // Versão visível no topo (ajuda a confirmar se o navegador pegou a última publicação)
-const APP_VERSION = 'v855/10-908';
+const APP_VERSION = 'v856/10-909';
 
 // ── AVISO DE VERSÃO NOVA + trava de salvar em ABA VELHA ───────────────────────────────────────
 // Se o site publicado estiver com versão MAIS NOVA que esta aba, mostra uma faixa "clique p/ atualizar"
@@ -20978,12 +20978,62 @@ try { window.perf = perf; window.perfReset = perfReset; window._perfAgg = _perfA
   try { renderBanco = S('re-render Banco', renderBanco); } catch (e) {}
   try { renderFluxo = S('re-render Fluxo', renderFluxo); } catch (e) {}
 })();
-async function sincronizarBlingAgora(btn) {       // B: botão "🔄 Sincronizar Bling agora" (tela de Vendas)
-  const t0 = btn ? btn.innerHTML : ''; if (btn) { btn.disabled = true; btn.innerHTML = '🔄 Sincronizando…'; }
-  let n = 0, erro = ''; try { n = await _sincronizarBlingAuto(); } catch (e) { erro = (e && e.message) || String(e); }
+// Trava de 2 min do botão (a Edge também trava no servidor). Retorna segundos que faltam, ou 0 se pode buscar.
+function _blingNowFaltamSeg(ultTs, agora) { const f = 120000 - ((agora || Date.now()) - (ultTs || 0)); return (ultTs && f > 0) ? Math.ceil(f / 1000) : 0; }
+// Monta o resumo da sincronização a partir das entradas NOVAS do blingSyncLog (nº + campo + o que foi pulado). Função pura (testável).
+function _resumoSyncBlingTxt(resp, n, novos) {
+  novos = Array.isArray(novos) ? novos : [];
+  const baix = (resp && resp.baixados) ? ((resp.baixados.rokbox || 0) + (resp.baixados.rk || 0)) : null;
+  const L = [];
+  L.push('✓ Busquei no Bling agora.' + (baix != null ? (' (' + baix + ' pedidos no mês, nas 2 contas)') : '') + (resp && resp.parcial ? ' [a 2ª conta falhou, tente de novo]' : ''));
+  const aplic = novos.filter(e => e.resultado === 'aplicado');
+  const mantLoja = novos.filter(e => /mantida loja manual/i.test(e.motivo || ''));
+  const bloq = novos.filter(e => e.resultado === 'bloqueado' && !/mantida loja manual/i.test(e.motivo || ''));
+  if (!n) L.push('Nenhum pedido mudou aqui.');
+  else {
+    L.push(n + ' pedido(s) atualizado(s):');
+    aplic.slice(0, 20).forEach(e => L.push('  • #' + e.pedido + ' — ' + e.campo + ': ' + (e.de != null && e.de !== '' ? e.de : '—') + ' → ' + (e.para != null && e.para !== '' ? e.para : '—')));
+    if (aplic.length > 20) L.push('  …(+' + (aplic.length - 20) + ' mudanças)');
+  }
+  const pulados = [];
+  const fechados = bloq.filter(e => /fechado|travado/i.test(e.motivo || ''));
+  if (fechados.length) pulados.push(fechados.length + ' em mês fechado (não mexi)');
+  if (mantLoja.length) pulados.push(mantLoja.length + ' com loja manual mantida');
+  const naoMap = bloq.filter(e => /n[ãa]o mapead/i.test(e.motivo || ''));
+  if (naoMap.length) pulados.push(naoMap.length + ' loja/vendedor novo não mapeado (ver Pendências)');
+  if (pulados.length) L.push('Pulados: ' + pulados.join('; ') + '.');
+  L.push('Atualizei o Painel (Power BI).');
+  return L.join('\n');
+}
+async function _resumoSyncBling(resp, n, antesLen) {
+  let novos = []; try { const log = (await loadData('blingSyncLog')) || []; if (Array.isArray(log)) novos = log.slice(antesLen); } catch (e) {}
+  return _resumoSyncBlingTxt(resp, n, novos);
+}
+async function sincronizarBlingAgora(btn) {       // B: botão "🔄 Sincronizar Bling agora" (tela de Vendas) — pede busca NOVA no servidor
+  if (!_sbLogada()) { alert('Entre com seu login (🔒, no topo) pra buscar no Bling agora.'); return; }
+  const ult = +(localStorage.getItem('rk_bling_now_last') || 0);
+  const faltam = _blingNowFaltamSeg(ult, Date.now());
+  if (faltam) { alert('Busca no Bling: aguarde ' + faltam + 's pra não estourar o limite do Bling.'); return; }
+  const t0 = btn ? btn.innerHTML : ''; if (btn) { btn.disabled = true; btn.innerHTML = '🔄 Buscando no Bling…'; }
+  let msg = '';
+  try {
+    const tok = await _sbToken();
+    if (!tok) throw new Error('sessão expirada, entre de novo');
+    const r = await fetch(`${SUPABASE_URL}/functions/v1/bling-sync-now`, { method: 'POST', headers: { apikey: SUPABASE_KEY, Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' } });
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 429 && j && j.aguarde) { msg = 'Busca no Bling: aguarde ' + (j.faltamSeg || 120) + 's (já buscou faz pouco).'; }
+    else if (r.status === 403) { msg = 'Só admin pode buscar no Bling agora.'; }
+    else if (!r.ok || !j || j.ok === false) { msg = 'Não consegui buscar no Bling agora. Tente de novo em instantes.'; }
+    else {
+      localStorage.setItem('rk_bling_now_last', String(Date.now()));                 // trava local
+      let antes = 0; try { antes = ((await loadData('blingSyncLog')) || []).length; } catch (e) {}
+      let n = 0; try { n = await _sincronizarBlingAuto(); } catch (e) {}              // relê o retrato fresco e aplica (como hoje)
+      msg = await _resumoSyncBling(j, n, antes);
+      try { if (typeof renderVendas === 'function') renderVendas(); } catch (e) {}
+    }
+  } catch (e) { msg = 'Não consegui buscar no Bling agora: ' + ((e && e.message) || e); }
   if (btn) { btn.disabled = false; btn.innerHTML = t0 || '🔄 Sincronizar Bling agora'; }
-  try { if (typeof renderVendas === 'function') renderVendas(); } catch (e) {}
-  alert(erro ? ('Não consegui sincronizar agora: ' + erro) : (n > 0 ? ('✓ Sincronizado com o Bling: ' + n + ' pedido(s) atualizado(s). Atualizei o Painel (Power BI).') : '✓ Já estava tudo sincronizado com o Bling (nenhuma mudança).'));
+  alert(msg);
 }
 async function _impBlingConta(ricoKey, detKey, empresa, flag) {
   let rico = null, det = null;
