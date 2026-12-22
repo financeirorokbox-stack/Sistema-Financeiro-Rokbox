@@ -587,7 +587,7 @@ async function _sbToken() {
 const EMPRESA_ID = 'rokbox_financeiro';
 
 // Versão visível no topo (ajuda a confirmar se o navegador pegou a última publicação)
-const APP_VERSION = 'v859/10-912';
+const APP_VERSION = 'v860/10-913';
 
 // ── AVISO DE VERSÃO NOVA + trava de salvar em ABA VELHA ───────────────────────────────────────
 // Se o site publicado estiver com versão MAIS NOVA que esta aba, mostra uma faixa "clique p/ atualizar"
@@ -4774,7 +4774,33 @@ function editarVendedorPedido(pedId) {
   renderComissao();
 }
 // ── Fechamento de comissão por vendedor → cria lançamento em Contas a Pagar ──
-let comissaoFechada = {}; // { 'Vendedor§periodoKey': {vend,total,qtd,periodo,data,numero} }
+let comissaoFechada = {}; // { 'chave': { lotes: [ {lote,total,qtd,pedidos,data,_folhaFid,_folhaMes,por,_cupom} ] } }  (formato antigo: 1 objeto = vira Lote 1)
+// ── COMISSÃO EM LOTES ─────────────────────────────────────────────────────────────────────────
+// O mesmo mês pode ser fechado em VÁRIOS lotes (Lote 1 = pedidos já conferidos; Lote 2 = os que
+// chegam/forem conferidos depois), CADA um na Folha que a Elaine escolher. comissaoFechada[chave]
+// guarda { lotes:[...] }. Formato ANTIGO (1 objeto solto) é migrado pra lotes:[{lote:1,...}] na leitura.
+function _comLotes(key) {
+  const f = comissaoFechada[key];
+  if (!f) return [];
+  if (Array.isArray(f.lotes)) return f.lotes;
+  return [Object.assign({ lote: 1 }, f)]; // compat: objeto antigo = Lote 1
+}
+// Migra TODO o comissaoFechada pro formato { lotes:[...] } (1x, na carga). Não grava sozinho: persiste
+// no próximo fechar/reabrir. Reversível (o objeto antigo vira o Lote 1, sem perder nada).
+function _migrarComissaoLotes() {
+  Object.keys(comissaoFechada || {}).forEach(k => {
+    const f = comissaoFechada[k];
+    if (f && !Array.isArray(f.lotes)) comissaoFechada[k] = { lotes: [Object.assign({ lote: 1 }, f)] };
+  });
+}
+// Conjunto de ids de pedido JÁ em algum lote desta chave (pra não pagar 2x).
+function _pedidosEmLotes(key) {
+  const s = new Set();
+  _comLotes(key).forEach(l => (l.pedidos || []).forEach(id => s.add(String(id))));
+  return s;
+}
+// Soma total já fechada (todos os lotes) de uma chave.
+function _totalLotes(key) { return +(_comLotes(key).reduce((s, l) => s + (+l.total || 0), 0)).toFixed(2); }
 // Rótulo/chave do período atual (filtro de data) para identificar o fechamento.
 function comPeriodoInfo() {
   if (!dfAtivo()) return { key: 'todos', label: 'todo o período' };
@@ -4837,10 +4863,11 @@ function comissaoTotalVendedor(vend) {
     if (meta > 0 && pctOverride[it.p.id] == null) { const pf = pctPorFaixa(getClassificacao(it.p).segmento || '', ating); if (pf != null) pct = pf; } // faixa só quando não há ajuste manual
     return +(it.base * pct).toFixed(2);
   };
-  let totalConf = 0, totalAll = 0, comissaoSemConf = 0; const idsConf = [];
+  let totalConf = 0, totalAll = 0, comissaoSemConf = 0; const idsConf = []; const comPorId = {};
   itens.forEach(it => {
     const c = comPed(it);
     totalAll += c;
+    comPorId[String(it.p.id)] = c;                 // comissão (faixa ATUAL) por pedido — p/ lote novo e diferença de faixa
     if (comConferido[it.p.id]) { totalConf += c; idsConf.push(String(it.p.id)); }
     else comissaoSemConf += c;
   });
@@ -4852,8 +4879,45 @@ function comissaoTotalVendedor(vend) {
     qtdConf: idsConf.length,                 // X (conferidos)
     semConf: itens.length - idsConf.length,  // quantos ficam de fora (sem ✓)
     comissaoSemConf: +comissaoSemConf.toFixed(2), // R$ de comissão que fica de fora
-    idsConf                                  // ids que entraram (gravados em comissaoFechada)
+    idsConf,                                 // ids que entraram (gravados em comissaoFechada)
+    comPorId                                 // { id: comissão (faixa atual) } de TODOS os pedidos do período
   };
+}
+// Preview do PRÓXIMO lote de um vendedor: pedidos com ✓ que NÃO estão em nenhum lote (regra: nunca paga 2x),
+// pela FAIXA atual. Retorna {lote, ids, total, qtd, jaFechados, diffAnteriores} — diffAnteriores = quanto a
+// faixa ATUAL mudaria nos pedidos dos lotes ANTERIORES (só p/ MOSTRAR; não recalcula o que já foi pago).
+function _comissaoProxLote(vend, key, tv) {
+  tv = tv || comissaoTotalVendedor(vend);
+  const lotes = _comLotes(key);
+  const emLote = _pedidosEmLotes(key);
+  const novos = (tv.idsConf || []).filter(id => !emLote.has(String(id)));
+  const total = +(novos.reduce((s, id) => s + (+tv.comPorId[id] || 0), 0)).toFixed(2);
+  // diferença da faixa atual nos pedidos já pagos (lotes anteriores): comissão atual − total pago no lote
+  let diffAnteriores = 0;
+  lotes.forEach(l => {
+    const atual = (l.pedidos || []).reduce((s, id) => s + (+(tv.comPorId[String(id)]) || 0), 0);
+    diffAnteriores += (atual - (+l.total || 0));
+  });
+  return { lote: lotes.length + 1, ids: novos, total, qtd: novos.length, jaFechados: lotes.length, diffAnteriores: +diffAnteriores.toFixed(2) };
+}
+// "2026-12" → "dez/26" (rótulo curto p/ a descrição "Comissão dez/26 - lote 2").
+function _mesCurtoComissao(mes) {
+  const mm = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
+  const p = String(mes || '').split('-'); if (p.length < 2) return mes || '';
+  return (mm[(+p[1]) - 1] || p[1]) + '/' + p[0].slice(2);
+}
+// Pede o MÊS da Folha onde o lote entra (padrão = mês da comissão). Aceita AAAA-MM ou MM/AAAA. Retorna
+// 'AAAA-MM' ou null. BLOQUEIA se o mês da Folha estiver num mês FECHADO (regra 4: Folha fechada não recebe).
+function _pedirMesFolha(mesPadrao, titulo) {
+  const resp = prompt((titulo || 'Em qual mês da FOLHA lançar este lote?') + '\n\nMês da Folha (AAAA-MM ou MM/AAAA) — padrão é o mês da comissão:', mesPadrao || '');
+  if (resp == null) return null;
+  let m = String(resp).trim();
+  const br = /^(\d{1,2})\/(\d{4})$/.exec(m); if (br) m = br[2] + '-' + br[1].padStart(2, '0');
+  if (!/^\d{4}-\d{2}$/.test(m)) { alert('Mês inválido. Use AAAA-MM (ex.: 2027-01) ou MM/AAAA (ex.: 01/2027).'); return null; }
+  if ((typeof mesesFechados !== 'undefined' ? mesesFechados : []).includes(m)) {
+    alert('⛔ A Folha de ' + m.split('-').reverse().join('/') + ' está num mês FECHADO — não dá pra lançar comissão nela. Escolha outro mês.'); return null;
+  }
+  return m;
 }
 // ── COMISSÃO POR CUPOM (indicação) ──────────────────────────────────────────────────────
 // Pedido do site (Braavo) que usou cupom de uma vendedora: o VENDEDOR do pedido continua o site,
@@ -4915,97 +4979,121 @@ function _pedirFuncRH(titulo, nomeSug) {
   if (isNaN(i) || i < 0 || i >= ativos.length) { alert('Número inválido.'); return null; }
   return ativos[i].id;
 }
-// Fechar comissão → FOLHA: preenche o campo Comissão do funcionário no mês (a folha paga dia 05).
+// Fechar um LOTE da comissão → FOLHA (que a Elaine escolhe). Cada clique fecha os pedidos ✓ que ainda
+// NÃO estão em nenhum lote (regra: nunca paga 2x). Faixa/% é sobre TODOS os pedidos do mês (como hoje).
 function fecharComissaoVendedor(vend) {
-  const { total, qtd, semConf, comissaoSemConf, idsConf } = comissaoTotalVendedor(vend);
+  const tv = comissaoTotalVendedor(vend);
   const per = comPeriodoInfo();
   const key = vend + '§' + per.key;
-  if (comissaoFechada[key]) { alert('A comissão de ' + vend + ' já está fechada nesse período.'); return; }
-  if (total <= 0) { alert('Sem comissão CONFERIDA a fechar para ' + vend + ' no período.\n\nMarque o ✓ conferido nos pedidos que entram no pagamento.'); return; }
+  const prox = _comissaoProxLote(vend, key, tv);
+  if (!prox.qtd || prox.total <= 0.005) { alert('Não há pedidos conferidos (✓) NOVOS pra fechar um lote de ' + vend + '.\n\n(Os ✓ que você já marcou estão todos em lotes fechados. Marque o ✓ nos pedidos novos de ' + vend + ' pra abrir o LOTE ' + prox.lote + '.)'); return; }
   const mesRH = _mesRHdoPeriodo();
-  if (!mesRH) { alert('Para enviar para a Folha, filtre a Comissão por UM mês e UM ano (ex.: mês 07 / 2026) no Período acima.'); return; }
+  if (!mesRH) { alert('Para enviar para a Folha, filtre a Comissão por UM mês e UM ano (ex.: mês 12 / 2026) no Período acima.'); return; }
   // Pedidos sem ✓ ficam de fora: avisa antes.
-  if (semConf > 0 && !confirm(vend + ' tem ' + semConf + ' pedido(s) sem ✓ conferido (' + fmtVal(comissaoSemConf) + ' de comissão) que ficam de fora.\n\nFechar só os ' + qtd + ' conferidos (' + fmtVal(total) + ')?')) return;
-  const fid = _pedirFuncRH('Enviar a comissão de ' + vend + ' (' + fmtVal(total) + ') para a FOLHA de qual funcionário?', vend);
+  if (tv.semConf > 0 && !confirm(vend + ' tem ' + tv.semConf + ' pedido(s) sem ✓ conferido (' + fmtVal(tv.comissaoSemConf) + ' de comissão) que ficam de fora.\n\nFechar o LOTE ' + prox.lote + ' só com os ' + prox.qtd + ' pedido(s) ✓ novo(s) (' + fmtVal(prox.total) + ')?')) return;
+  // Regra 3: mostra (NÃO recalcula) quanto a faixa de HOJE mudaria nos pedidos dos lotes anteriores.
+  if (prox.jaFechados && Math.abs(prox.diffAnteriores) >= 0.01) {
+    alert('ℹ A faixa de hoje daria ' + (prox.diffAnteriores >= 0 ? '+' : '') + fmtVal(prox.diffAnteriores) + ' nos pedidos dos lotes ANTERIORES de ' + vend + '.\n\nEu NÃO recalculo o que já foi pago — isso é só pra você decidir se ajusta na mão. O LOTE ' + prox.lote + ' usa a faixa atual só nos pedidos dele.');
+  }
+  const fid = _pedirFuncRH('LOTE ' + prox.lote + ' de ' + vend + ' (' + fmtVal(prox.total) + ', ' + prox.qtd + ' pedido(s)) → FOLHA de qual funcionário?', vend);
   if (!fid) return;
-  const _r = _fRow(mesRH, fid);
-  const _antes = (+_r.comissao) || 0; // SOMA (ex.: "Karen" + "Karen H" na mesma funcionária)
-  _r.comissao = +(_antes + total).toFixed(2);
-  comissaoFechada[key] = { vend, total, qtd, periodo: per.label, data: new Date().toISOString(), _folhaFid: fid, _folhaMes: mesRH, pedidos: (idsConf || []) };
+  const folhaMes = _pedirMesFolha(mesRH, 'LOTE ' + prox.lote + ' de ' + vend + ' (' + fmtVal(prox.total) + ') — mês da FOLHA:');
+  if (!folhaMes) return;
+  const _r = _fRow(folhaMes, fid);
+  const _antes = (+_r.comissao) || 0; // SOMA (ex.: lote 1 + lote 2, ou "Karen" + "Karen H", na mesma funcionária)
+  _r.comissao = +(_antes + prox.total).toFixed(2);
+  const lotes = _comLotes(key).slice();
+  lotes.push({ lote: prox.lote, total: prox.total, qtd: prox.qtd, pedidos: prox.ids, periodo: per.label, data: new Date().toISOString(), _folhaFid: fid, _folhaMes: folhaMes, desc: 'Comissão ' + _mesCurtoComissao(mesRH) + ' - lote ' + prox.lote });
+  comissaoFechada[key] = { lotes };
   saveData('folhaRH', folhaRH);
   saveData('comissaoFechada', comissaoFechada);
   renderComissao();
   const fn = funcionariosRH.find(f => f.id === fid);
-  alert('✅ Comissão de ' + vend + ' (' + fmtVal(total) + ') lançada na FOLHA de ' + (fn ? fn.nome : '') + ' — ' + mesRH.split('-').reverse().join('/') + '.' + (_antes > 0 ? '\n(Somou com a comissão que já estava: total agora ' + fmtVal(_r.comissao) + '.)' : '') + '\n\nNa aba RH, clique "Gerar folha" pra criar o pagamento (dia 05, junto com o salário).');
+  alert('✅ LOTE ' + prox.lote + ' de ' + vend + ' (' + fmtVal(prox.total) + ', ' + prox.qtd + ' pedido(s)) lançado na FOLHA de ' + (fn ? fn.nome : '') + ' — ' + folhaMes.split('-').reverse().join('/') + '.' + (_antes > 0 ? '\n(Somou com o que já estava na Folha: total agora ' + fmtVal(_r.comissao) + '.)' : '') + '\n\nNa aba RH, clique "Gerar folha" pra criar o pagamento (dia 05, junto com o salário).');
 }
+// Reabrir SÓ O ÚLTIMO lote: tira o valor dele da Folha onde foi lançado e remove o lote. Os lotes
+// anteriores (já pagos) ficam intactos. Se era o único lote, a comissão volta a ficar em aberto.
 function reabrirComissaoVendedor(vend) {
   const per = comPeriodoInfo();
-  // Aceita tanto vendedor (vend§periodo) quanto Outros (OUTRO§nome§periodo).
+  // Aceita vendedor (vend§periodo), Outros (OUTRO§nome§periodo) e Cupom (CUPOM§vend§periodo).
   let key = vend + '§' + per.key;
   if (!comissaoFechada[key] && comissaoFechada['OUTRO§' + vend + '§' + per.key]) key = 'OUTRO§' + vend + '§' + per.key;
   if (!comissaoFechada[key] && comissaoFechada['CUPOM§' + vend + '§' + per.key]) key = 'CUPOM§' + vend + '§' + per.key;
-  const info = comissaoFechada[key];
-  if (!info) { alert('A comissão de ' + vend + ' não está fechada nesse período.'); return; }
-  // Modelo NOVO (folha): zera o campo comissão da folha do funcionário.
-  if (info._folhaFid && info._folhaMes) {
-    if (!confirm('Reabrir a comissão' + (info._cupom ? ' por cupom' : '') + ' de ' + vend + ' e tirar da Folha (' + fmtVal(info.total) + ')?')) return;
-    // SUBTRAI só a parte deste fechamento (preserva outras comissões somadas na mesma funcionária).
-    try { const _r = _fRow(info._folhaMes, info._folhaFid);
-      if (info._cupom) { const _nc = +(((+_r.comissao) || 0) - info.total).toFixed(2); _r.comissao = _nc > 0.005 ? _nc : null; const _nk = +(((+_r.comissaoCupom) || 0) - info.total).toFixed(2); _r.comissaoCupom = _nk > 0.005 ? _nk : 0; }
-      else { const _novo = +(((+_r.comissao) || 0) - info.total).toFixed(2); _r.comissao = _novo > 0.005 ? _novo : null; }
+  const lotes = _comLotes(key);
+  if (!lotes.length) { alert('A comissão de ' + vend + ' não está fechada nesse período.'); return; }
+  const ult = lotes[lotes.length - 1];                 // SÓ o ÚLTIMO lote
+  const nLote = ult.lote != null ? ult.lote : lotes.length;
+  // Modelo NOVO (folha): subtrai só este lote da Folha onde ele foi lançado (preserva o resto).
+  if (ult._folhaFid && ult._folhaMes) {
+    if ((typeof mesesFechados !== 'undefined' ? mesesFechados : []).includes(ult._folhaMes)) { alert('⛔ O lote ' + nLote + ' foi lançado na Folha de ' + ult._folhaMes.split('-').reverse().join('/') + ', que está num mês FECHADO. Reabra o mês antes de mexer.'); return; }
+    if (!confirm('Reabrir SÓ o ÚLTIMO lote (Lote ' + nLote + (ult._cupom ? ', cupom' : '') + ', ' + fmtVal(ult.total) + ') de ' + vend + ' e tirar da Folha ' + ult._folhaMes.split('-').reverse().join('/') + '?' + (lotes.length > 1 ? '\n\n(Os ' + (lotes.length - 1) + ' lote(s) anterior(es) continuam fechados.)' : ''))) return;
+    try { const _r = _fRow(ult._folhaMes, ult._folhaFid);
+      if (ult._cupom) { const _nc = +(((+_r.comissao) || 0) - ult.total).toFixed(2); _r.comissao = _nc > 0.005 ? _nc : null; const _nk = +(((+_r.comissaoCupom) || 0) - ult.total).toFixed(2); _r.comissaoCupom = _nk > 0.005 ? _nk : 0; }
+      else { const _novo = +(((+_r.comissao) || 0) - ult.total).toFixed(2); _r.comissao = _novo > 0.005 ? _novo : null; }
       saveData('folhaRH', folhaRH); } catch (e) {}
   } else {
     // Modelo ANTIGO (Contas a Pagar): remove o lançamento.
     const idx = contasPagar.findIndex(c => c._comissaoKey === key);
     const conta = idx >= 0 ? contasPagar[idx] : null;
     if (conta && conta.pago) { if (!confirm('⚠ A conta em Contas a Pagar JÁ está marcada como PAGA. Reabrir vai REMOVER esse lançamento mesmo assim?')) return; }
-    else if (!confirm('Reabrir a comissão de ' + vend + ' e remover o lançamento de Contas a Pagar (' + fmtVal(info.total) + ')?')) return;
+    else if (!confirm('Reabrir a comissão de ' + vend + ' e remover o lançamento de Contas a Pagar (' + fmtVal(ult.total) + ')?')) return;
     if (idx >= 0) { contasPagar.splice(idx, 1); saveData('contasPagar', contasPagar); }
   }
-  delete comissaoFechada[key];
+  lotes.pop();
+  if (!lotes.length) delete comissaoFechada[key]; else comissaoFechada[key] = { lotes };
   saveData('comissaoFechada', comissaoFechada);
   renderComissao();
 }
-// Fechar comissão de "Outros" (Elaine/Isabella, % sobre faturamento) → FOLHA.
+// Fechar um LOTE de "Outros" (Elaine/Isabella, % sobre faturamento) → FOLHA escolhida. Lote novo =
+// valor computado agora − o que já foi em lotes (regra 7: "Outros" também ganha lote 2 se precisar).
 function fecharOutroFolha(nome, valor) {
   valor = +valor || 0;
-  if (valor <= 0) { alert('Sem comissão para ' + nome + ' no período.'); return; }
   const per = comPeriodoInfo();
   const key = 'OUTRO§' + nome + '§' + per.key;
-  if (comissaoFechada[key]) { alert('A comissão de ' + nome + ' já está fechada nesse período.'); return; }
+  const jaLotes = _comLotes(key);
+  const novoValor = +(valor - _totalLotes(key)).toFixed(2); // só o que ainda não foi lançado em lote
+  if (novoValor <= 0.005) { alert(jaLotes.length ? ('Não há valor NOVO pra um lote de ' + nome + ' (o computado já está todo em lotes).') : ('Sem comissão para ' + nome + ' no período.')); return; }
   const mesRH = _mesRHdoPeriodo();
   if (!mesRH) { alert('Para enviar para a Folha, filtre a Comissão por UM mês e UM ano no Período acima.'); return; }
-  const fid = _pedirFuncRH('Enviar a comissão de ' + nome + ' (' + fmtVal(valor) + ') para a FOLHA de qual funcionário?', nome);
+  const nLote = jaLotes.length + 1;
+  const fid = _pedirFuncRH('LOTE ' + nLote + ' de ' + nome + ' (' + fmtVal(novoValor) + ') → FOLHA de qual funcionário?', nome);
   if (!fid) return;
-  const _r = _fRow(mesRH, fid);
-  _r.comissao = +((((+_r.comissao) || 0)) + valor).toFixed(2); // SOMA com o que já estiver lá
-  comissaoFechada[key] = { vend: nome, total: valor, qtd: 0, periodo: per.label, data: new Date().toISOString(), _folhaFid: fid, _folhaMes: mesRH };
+  const folhaMes = _pedirMesFolha(mesRH, 'LOTE ' + nLote + ' de ' + nome + ' (' + fmtVal(novoValor) + ') — mês da FOLHA:');
+  if (!folhaMes) return;
+  const _r = _fRow(folhaMes, fid);
+  _r.comissao = +((((+_r.comissao) || 0)) + novoValor).toFixed(2); // SOMA com o que já estiver lá
+  const lotes = jaLotes.slice();
+  lotes.push({ lote: nLote, total: novoValor, qtd: 0, periodo: per.label, data: new Date().toISOString(), _folhaFid: fid, _folhaMes: folhaMes, desc: 'Comissão ' + _mesCurtoComissao(mesRH) + ' - lote ' + nLote });
+  comissaoFechada[key] = { lotes };
   saveData('folhaRH', folhaRH);
   saveData('comissaoFechada', comissaoFechada);
   renderComissao();
   const fn = funcionariosRH.find(f => f.id === fid);
-  alert('✅ Comissão de ' + nome + ' (' + fmtVal(valor) + ') lançada na FOLHA de ' + (fn ? fn.nome : '') + ' — ' + mesRH.split('-').reverse().join('/') + '. Gere a folha na aba RH.');
+  alert('✅ LOTE ' + nLote + ' de ' + nome + ' (' + fmtVal(novoValor) + ') lançado na FOLHA de ' + (fn ? fn.nome : '') + ' — ' + folhaMes.split('-').reverse().join('/') + '. Gere a folha na aba RH.');
 }
 // Fechar COMISSÃO POR CUPOM de uma vendedora → FOLHA, em campo próprio (linha separada "Comissão por cupom").
+// Cupom não tem lotes (regra 7: "nada muda no cupom") — fica como 1 lançamento (guardado como lote 1).
 function fecharCupomFolha(vend, valor) {
   valor = +valor || 0;
   if (valor <= 0) { alert('Sem comissão por cupom para ' + vend + ' no período.'); return; }
   const per = comPeriodoInfo();
   const key = 'CUPOM§' + vend + '§' + per.key;
-  if (comissaoFechada[key]) { alert('A comissão por cupom de ' + vend + ' já está fechada nesse período.'); return; }
+  if (_comLotes(key).length) { alert('A comissão por cupom de ' + vend + ' já está fechada nesse período.'); return; }
   const mesRH = _mesRHdoPeriodo();
   if (!mesRH) { alert('Para enviar para a Folha, filtre a Comissão por UM mês e UM ano no Período acima.'); return; }
   const fid = _pedirFuncRH('Enviar a comissão por CUPOM de ' + vend + ' (' + fmtVal(valor) + ') para a FOLHA de qual funcionária?', vend);
   if (!fid) return;
-  const _r = _fRow(mesRH, fid);
+  const folhaMes = _pedirMesFolha(mesRH, 'Comissão por CUPOM de ' + vend + ' (' + fmtVal(valor) + ') — mês da FOLHA:');
+  if (!folhaMes) return;
+  const _r = _fRow(folhaMes, fid);
   _r.comissao = +(((+_r.comissao) || 0) + valor).toFixed(2);           // cupom entra NA comissão (regra: a comissão já inclui o cupom)
   _r.comissaoCupom = +(((+_r.comissaoCupom) || 0) + valor).toFixed(2); // detalhe: quanto da comissão é cupom (mostrado como 'inclui cupom')
-  comissaoFechada[key] = { vend, total: valor, qtd: 0, periodo: per.label, data: new Date().toISOString(), _folhaFid: fid, _folhaMes: mesRH, _cupom: true };
+  comissaoFechada[key] = { lotes: [{ lote: 1, total: valor, qtd: 0, periodo: per.label, data: new Date().toISOString(), _folhaFid: fid, _folhaMes: folhaMes, _cupom: true, desc: 'Comissão cupom ' + _mesCurtoComissao(mesRH) }] };
   saveData('folhaRH', folhaRH);
   saveData('comissaoFechada', comissaoFechada);
   renderComissao();
   const fn = funcionariosRH.find(f => f.id === fid);
-  alert('✅ Comissão por cupom de ' + vend + ' (' + fmtVal(valor) + ') lançada na FOLHA de ' + (fn ? fn.nome : '') + ' — ' + mesRH.split('-').reverse().join('/') + ' (somada à comissão; aparece como "inclui cupom").\n\nNa aba RH, clique "Gerar folha" pra criar o pagamento (dia 05).');
+  alert('✅ Comissão por cupom de ' + vend + ' (' + fmtVal(valor) + ') lançada na FOLHA de ' + (fn ? fn.nome : '') + ' — ' + folhaMes.split('-').reverse().join('/') + ' (somada à comissão; aparece como "inclui cupom").\n\nNa aba RH, clique "Gerar folha" pra criar o pagamento (dia 05).');
 }
 // Pedido é BOLETO? (p/ comissão: boleto conta cheio mesmo sem ter pago; os demais em aberto abatem a base)
 function ehBoletoPed(p) {
@@ -5025,13 +5113,20 @@ function _quadroFecharComissaoHTML() {
   const vs = _vendedoresComissao().map(v => ({ v, ...comissaoTotalVendedor(v) })).filter(x => x.qtdAll > 0 || comissaoFechada[x.v + '§' + per.key]);
   if (!vs.length) return '<div style="font-size:12px;color:var(--muted)">Nenhum vendedor com comissão no período.</div>';
   vs.sort((a, b) => (b.total - a.total) || (b.totalAll - a.totalAll));
-  return `<div class="table-wrap" style="max-width:720px"><table><thead><tr><th>Vendedor</th><th style="text-align:right">Comissão</th><th style="text-align:right">Pedidos</th><th>Status</th><th></th></tr></thead><tbody>` +
-    vs.map(x => { const key = x.v + '§' + per.key; const fech = comissaoFechada[key]; const vjs = x.v.replace(/\\/g, '\\\\').replace(/'/g, "\\'"); return `<tr>
+  return `<div class="table-wrap" style="max-width:760px"><table><thead><tr><th>Vendedor</th><th style="text-align:right">Comissão</th><th style="text-align:right">Pedidos</th><th>Lotes / Status</th><th></th></tr></thead><tbody>` +
+    vs.map(x => {
+      const key = x.v + '§' + per.key; const vjs = x.v.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+      const lotes = _comLotes(key); const totFech = _totalLotes(key);
+      const prox = _comissaoProxLote(x.v, key, x);               // próximo lote (pedidos ✓ fora de lote)
+      const temNovo = prox.qtd > 0 && prox.total > 0.005;
+      const lotesHTML = lotes.length ? lotes.map(l => `<div style="font-size:11px;color:var(--muted);margin-bottom:2px"><span class="badge" style="background:var(--green);color:#fff;font-size:9px">Lote ${l.lote}</span> ${fmtVal(l.total)} · ${l.qtd || 0} ped · Folha ${l._folhaMes ? l._folhaMes.split('-').reverse().join('/') : '—'}</div>`).join('') : '<span style="font-size:11px;color:var(--muted)">em aberto</span>';
+      const diffHTML = (lotes.length && temNovo && Math.abs(prox.diffAnteriores) >= 0.01) ? `<div style="font-size:10px;color:var(--amber)" title="A faixa de hoje mudaria isso nos pedidos dos lotes anteriores; eu só mostro, não recalculo o pago">ℹ faixa de hoje: ${prox.diffAnteriores >= 0 ? '+' : ''}${fmtVal(prox.diffAnteriores)} nos lotes anteriores</div>` : '';
+      return `<tr>
       <td><strong>${x.v}</strong></td>
-      <td style="text-align:right;font-weight:700;color:var(--green)">${fmtVal(fech ? fech.total : x.total)}</td>
-      <td style="text-align:right;color:var(--muted)">${fech ? fech.qtd : `${x.qtdConf} de ${x.qtdAll} conferidos${x.semConf > 0 ? `<br><span style="font-size:10px;color:var(--amber)" title="Ficam de fora até você marcar o ✓">${x.semConf} sem ✓ · ${fmtVal(x.comissaoSemConf)} de fora</span>` : ''}`}</td>
-      <td>${fech ? `<span class="badge" style="background:var(--green);color:#fff">✓ fechado</span> <span style="font-size:11px;color:var(--muted)">${fech.periodo}</span>` : '<span style="font-size:11px;color:var(--muted)">em aberto</span>'}</td>
-      <td style="text-align:right">${fech ? `<button class="btn ghost sm" style="color:var(--amber)" onclick="reabrirComissaoVendedor('${vjs}')" title="Tira a comissão da Folha e reabre">↩ Reabrir</button>` : `<button class="btn primary sm" onclick="fecharComissaoVendedor('${vjs}')" title="Lança a comissão no campo Comissão da Folha (RH) do funcionário">✔ Fechar → Folha</button>`}</td>
+      <td style="text-align:right;font-weight:700;color:var(--green)">${fmtVal(totFech)}${temNovo ? `<div style="font-size:10px;font-weight:400;color:var(--accent)">+ ${fmtVal(prox.total)} a fechar</div>` : ''}</td>
+      <td style="text-align:right;color:var(--muted)">${x.qtdConf} de ${x.qtdAll} conferidos${x.semConf > 0 ? `<br><span style="font-size:10px;color:var(--amber)" title="Ficam de fora até você marcar o ✓">${x.semConf} sem ✓ · ${fmtVal(x.comissaoSemConf)} de fora</span>` : ''}</td>
+      <td>${lotesHTML}${diffHTML}</td>
+      <td style="text-align:right;white-space:nowrap">${temNovo ? `<button class="btn primary sm" onclick="fecharComissaoVendedor('${vjs}')" title="Fecha os pedidos ✓ que ainda não estão em lote e lança na Folha que você escolher">✔ Fechar lote ${prox.lote} → Folha</button>` : ''}${lotes.length ? ` <button class="btn ghost sm" style="color:var(--amber)" onclick="reabrirComissaoVendedor('${vjs}')" title="Reabre SÓ o último lote e tira da Folha onde ele foi lançado">↩ Reabrir último</button>` : ''}</td>
     </tr>`; }).join('') + `</tbody></table></div>`;
 }
 function renderComissao() {
@@ -5252,8 +5347,8 @@ function renderComissao() {
     <div class="section-title" style="margin-top:28px">💼 Outros (% sobre uma base)</div>
     <div style="font-size:12px;color:var(--muted);margin-bottom:10px">Base = soma das bases <strong>automáticas</strong> dos pedidos do período (Total ou de um segmento) — <strong>não</strong> considera os ajustes manuais ✎ de base (que servem só p/ acertar a comissão de um vendedor pontual). Cadastre em <a href="#" onclick="setView('cadastro');return false" style="color:var(--accent)">Cadastro → Comissão Outros</a>.</div>
     ${outros.length ? `<div class="table-wrap" style="max-width:760px"><table><thead><tr><th>Nome</th><th>Base</th><th style="text-align:right">%</th><th style="text-align:right">Base (R$)</th><th style="text-align:right">Comissão</th><th></th></tr></thead><tbody>
-      ${outros.map(o=>{ const okey='OUTRO§'+o.nome+'§'+comPeriodoInfo().key; const ofech=comissaoFechada[okey]; const ojs=o.nome.replace(/\\/g,'\\\\').replace(/'/g,"\\'"); const idSafe=o.nome.replace(/[^a-zA-Z0-9]/g,'_'); const somaExtras=(o.extrasDet||[]).filter(e=>!e.aviso).reduce((s,e)=>s+e.base,0);
-        return `<tr><td><strong>${o.nome}</strong></td><td>${o.base==='total'?'Total da empresa':'Vendas '+o.base}${somaExtras?` <span style="font-size:10px;color:var(--accent)">+ extras</span>`:''}</td><td style="text-align:right">${o.pct.toFixed(2)}%</td><td style="text-align:right;color:var(--muted)">${fmtVal(o.baseUsada)}</td><td style="text-align:right;font-weight:700;color:var(--green)">${fmtVal(ofech?ofech.total:o.comissao)}</td><td style="text-align:right">${ofech?`<span class="badge" style="background:var(--green);color:#fff;font-size:9px">✓ folha</span> <button class="btn ghost sm" style="color:var(--amber)" onclick="reabrirComissaoVendedor('${ojs}')" title="Tira da Folha e reabre">↩</button>`:`<button class="btn primary sm" style="font-size:11px" onclick="fecharOutroFolha('${ojs}',${o.comissao})" title="Lança na Folha (RH) do funcionário">→ Folha</button>`}</td></tr>
+      ${outros.map(o=>{ const okey='OUTRO§'+o.nome+'§'+comPeriodoInfo().key; const oLotes=_comLotes(okey); const oTot=_totalLotes(okey); const oNovo=+(((o.comissao)||0)-oTot).toFixed(2); const ojs=o.nome.replace(/\\/g,'\\\\').replace(/'/g,"\\'"); const idSafe=o.nome.replace(/[^a-zA-Z0-9]/g,'_'); const somaExtras=(o.extrasDet||[]).filter(e=>!e.aviso).reduce((s,e)=>s+e.base,0);
+        return `<tr><td><strong>${o.nome}</strong>${oLotes.length?`<div style="font-size:10px;color:var(--muted)">${oLotes.map(l=>`Lote ${l.lote}: ${fmtVal(l.total)} · Folha ${l._folhaMes?l._folhaMes.split('-').reverse().join('/'):'—'}`).join('<br>')}</div>`:''}</td><td>${o.base==='total'?'Total da empresa':'Vendas '+o.base}${somaExtras?` <span style="font-size:10px;color:var(--accent)">+ extras</span>`:''}</td><td style="text-align:right">${o.pct.toFixed(2)}%</td><td style="text-align:right;color:var(--muted)">${fmtVal(o.baseUsada)}</td><td style="text-align:right;font-weight:700;color:var(--green)">${fmtVal(oLotes.length?oTot:o.comissao)}${(oLotes.length&&oNovo>0.005)?`<div style="font-size:10px;font-weight:400;color:var(--accent)">+ ${fmtVal(oNovo)} a fechar</div>`:''}</td><td style="text-align:right;white-space:nowrap">${oNovo>0.005?`<button class="btn primary sm" style="font-size:11px" onclick="fecharOutroFolha('${ojs}',${o.comissao})" title="Lança na Folha (RH) do funcionário">→ Folha${oLotes.length?' (lote '+(oLotes.length+1)+')':''}</button>`:''}${oLotes.length?` <span class="badge" style="background:var(--green);color:#fff;font-size:9px">✓ ${oLotes.length>1?oLotes.length+' lotes':'folha'}</span> <button class="btn ghost sm" style="color:var(--amber)" onclick="reabrirComissaoVendedor('${ojs}')" title="Reabre o último lote e tira da Folha">↩</button>`:''}</td></tr>
         <tr><td colspan="6" style="padding:4px 10px 12px;background:rgba(0,0,0,.015)">
           <span style="font-size:11px;color:var(--muted)">➕ Pedidos acrescentados à base:</span>
           ${(o.extrasDet||[]).length ? (o.extrasDet.map(e=>`<span style="display:inline-flex;align-items:center;gap:4px;background:var(--card);border:1px solid var(--border);border-radius:12px;padding:2px 8px;font-size:11px;margin:0 4px">#${e.id}${e.nome?(' '+String(e.nome).slice(0,14)):''} · ${fmtVal(e.base)}${e.aviso?` <span style="color:var(--amber)">(${e.aviso})</span>`:''} <a href="#" onclick="removeComissaoExtra('${ojs}','${String(e.id).replace(/'/g,"\\'")}');return false" style="color:var(--red);text-decoration:none;font-weight:700">✕</a></span>`).join('')) : '<span style="font-size:11px;color:var(--muted)"> nenhum</span>'}
@@ -5279,7 +5374,7 @@ function renderComissao() {
       const optsVend = vendedores.filter(v=>v && v!=='Braavo' && v!=='Sem vendedor');
       const sel = x => `<select onchange="setIndicacaoCupom('${x.p.id}',this.value)" style="font-size:11px;padding:2px 4px"><option value="">—</option>${optsVend.map(v=>`<option ${x.vend===v?'selected':''}>${v}</option>`).join('')}</select>`;
       return `${resumo.length ? `<div class="table-wrap" style="max-width:640px;margin-bottom:12px"><table><thead><tr><th>Vendedora (cupom)</th><th style="text-align:right">Pedidos</th><th style="text-align:right">Base</th><th style="text-align:right">Comissão ${(cupomPct()*100).toFixed(2).replace('.',',')}%</th><th></th></tr></thead><tbody>
-        ${resumo.map(([v,o])=>{ const ckey='CUPOM§'+v+'§'+comPeriodoInfo().key; const cfech=comissaoFechada[ckey]; const vjs=v.replace(/\\/g,'\\\\').replace(/'/g,"\\'"); const val=+o.com.toFixed(2); return `<tr><td><strong>${v}</strong></td><td style="text-align:right;color:var(--muted)">${o.n}</td><td style="text-align:right;color:var(--muted)">${fmtVal(+o.base.toFixed(2))}</td><td style="text-align:right;font-weight:700;color:var(--green)">${fmtVal(cfech?cfech.total:val)}</td><td style="text-align:right">${cfech?`<span class="badge" style="background:var(--green);color:#fff;font-size:9px">✓ folha</span> <button class="btn ghost sm" style="color:var(--amber)" onclick="reabrirComissaoVendedor('${vjs}')" title="Tira da Folha e reabre">↩</button>`:`<button class="btn primary sm" style="font-size:11px" onclick="fecharCupomFolha('${vjs}',${val})" title="Soma a comissão por cupom à comissão da vendedora na Folha (RH); aparece como 'inclui cupom'">→ Folha</button>`}</td></tr>`; }).join('')}
+        ${resumo.map(([v,o])=>{ const ckey='CUPOM§'+v+'§'+comPeriodoInfo().key; const cLotes=_comLotes(ckey); const cfech=cLotes.length?{total:_totalLotes(ckey)}:null; const vjs=v.replace(/\\/g,'\\\\').replace(/'/g,"\\'"); const val=+o.com.toFixed(2); return `<tr><td><strong>${v}</strong></td><td style="text-align:right;color:var(--muted)">${o.n}</td><td style="text-align:right;color:var(--muted)">${fmtVal(+o.base.toFixed(2))}</td><td style="text-align:right;font-weight:700;color:var(--green)">${fmtVal(cfech?cfech.total:val)}</td><td style="text-align:right">${cfech?`<span class="badge" style="background:var(--green);color:#fff;font-size:9px">✓ folha</span> <button class="btn ghost sm" style="color:var(--amber)" onclick="reabrirComissaoVendedor('${vjs}')" title="Tira da Folha e reabre">↩</button>`:`<button class="btn primary sm" style="font-size:11px" onclick="fecharCupomFolha('${vjs}',${val})" title="Soma a comissão por cupom à comissão da vendedora na Folha (RH); aparece como 'inclui cupom'">→ Folha</button>`}</td></tr>`; }).join('')}
         <tr style="border-top:2px solid var(--border);font-weight:700"><td colspan="3">Total cupom</td><td style="text-align:right;color:var(--green)">${fmtVal(+totCup.toFixed(2))}</td><td></td></tr>
       </tbody></table></div>` : '<div style="font-size:12px;color:var(--muted);margin-bottom:8px">Nenhuma indicação marcada neste período.</div>'}
       ${cps.length ? `<details ${marc.length?'':'open'}><summary style="cursor:pointer;font-size:12px;color:var(--accent);margin-bottom:8px">Pedidos do site no período (${cps.length}) — marcar indicação</summary>
@@ -5296,12 +5391,34 @@ function renderComissao() {
       const rel = funcionariosRH.filter(f => f.ativo !== false).map(f => { const r = (folhaRH[mesR] && folhaRH[mesR][f.id]) || {}; const com = +(r.comissao || 0); const cup = +(r.comissaoCupom || 0); return { nome: f.nome || '', empresa: f.empresa || '', com, cup, total: +com.toFixed(2) }; }).filter(x => x.total > 0.005).sort((a, b) => b.total - a.total);
       if (!rel.length) return '<div style="font-size:12px;color:var(--muted)">Nenhuma comissão lançada na folha deste mês ainda. Use os botões <strong>Fechar → Folha</strong> acima.</div>';
       const tot = +(rel.reduce((s, x) => s + x.total, 0)).toFixed(2);
-      return `<div style="margin-bottom:6px"><button class="btn primary sm" onclick="exportarRelComissaoFolha()" title="Gera um PDF simples: nome completo, empresa e comissão (junta comissão + cupom + Outros). Abre a janela de impressão pra você salvar como PDF.">📄 Gerar PDF</button></div>
+      const lts = _lotesComissaoPeriodo();
+      const totLts = +(lts.reduce((s, l) => s + l.total, 0)).toFixed(2);
+      const lotesTbl = lts.length ? `<div style="font-size:12px;color:var(--muted);margin:14px 0 6px"><strong>Lotes do mês</strong> (cada leva fechada e a Folha onde entrou):</div>
+        <div class="table-wrap" style="max-width:640px"><table><thead><tr><th>Quem</th><th>Tipo</th><th style="text-align:center">Lote</th><th style="text-align:right">Pedidos</th><th style="text-align:right">Valor</th><th>Folha</th></tr></thead><tbody>
+        ${lts.map(l => `<tr><td><strong>${l.nome}</strong></td><td style="color:var(--muted)">${l.tipo}</td><td style="text-align:center">${l.lote}</td><td style="text-align:right;color:var(--muted)">${l.qtd || '—'}</td><td style="text-align:right;font-weight:700;color:var(--green)">${fmtVal(l.total)}</td><td style="color:var(--muted)">${l.folhaMes ? l.folhaMes.split('-').reverse().join('/') : '—'}</td></tr>`).join('')}
+        <tr style="border-top:2px solid var(--border);font-weight:700"><td colspan="4">Total do mês</td><td style="text-align:right;color:var(--green)">${fmtVal(totLts)}</td><td></td></tr>
+        </tbody></table></div>` : '';
+      return `<div style="margin-bottom:6px"><button class="btn primary sm" onclick="exportarRelComissaoFolha()" title="Gera um PDF simples: nome completo, empresa e comissão (junta comissão + cupom + Outros) e os lotes do mês. Abre a janela de impressão pra você salvar como PDF.">📄 Gerar PDF</button></div>
         <div class="table-wrap" style="max-width:640px"><table><thead><tr><th>Funcionário</th><th>Empresa</th><th style="text-align:right">Comissão</th></tr></thead><tbody>
         ${rel.map(x => `<tr><td><strong>${x.nome}</strong></td><td>${x.empresa || '—'}</td><td style="text-align:right;font-weight:700;color:var(--green)">${fmtVal(x.total)}${x.cup > 0.005 ? `<div style="font-size:9px;font-weight:400;color:var(--muted)">inclui cupom ${fmtVal(x.cup)}</div>` : ''}</td></tr>`).join('')}
         <tr style="border-top:2px solid var(--border);font-weight:700"><td colspan="2">Total</td><td style="text-align:right;color:var(--green)">${fmtVal(tot)}</td></tr>
-        </tbody></table></div>`;
+        </tbody></table></div>${lotesTbl}`;
     })()}`;
+}
+// Lotes fechados da comissão DESTE período (todas as chaves: vendedor, OUTRO§, CUPOM§), p/ o relatório.
+// Retorna [{nome, tipo, lote, total, qtd, folhaMes}] ordenado por nome e lote. Mostra os lotes separados.
+function _lotesComissaoPeriodo() {
+  const perKey = comPeriodoInfo().key;
+  const out = [];
+  Object.keys(comissaoFechada || {}).forEach(k => {
+    if (!k.endsWith(perKey)) return;
+    let nome = k, tipo = 'Vendedor';
+    if (k.indexOf('OUTRO§') === 0) { tipo = 'Outros'; nome = k.slice(6, k.length - perKey.length - 1); }
+    else if (k.indexOf('CUPOM§') === 0) { tipo = 'Cupom'; nome = k.slice(6, k.length - perKey.length - 1); }
+    else nome = k.slice(0, k.length - perKey.length - 1);
+    _comLotes(k).forEach(l => out.push({ nome, tipo, lote: l.lote != null ? l.lote : 1, total: +l.total || 0, qtd: l.qtd || 0, folhaMes: l._folhaMes || '' }));
+  });
+  return out.sort((a, b) => a.nome.localeCompare(b.nome) || (a.lote - b.lote));
 }
 // Relatório de comissão da folha (Nome completo · Empresa · Comissão) em PDF SIMPLES:
 // abre uma janela de impressão pronta; a usuária salva como PDF (ou imprime).
@@ -5316,17 +5433,25 @@ function exportarRelComissaoFolha() {
   const mesLbl = mesR.split('-').reverse().join('/');
   const esc = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const linhas = rel.map(x => `<tr><td>${esc(x.nome)}</td><td>${esc(x.empresa) || '—'}</td><td class="r">${fmtVal(x.total)}${x.cup > 0.005 ? `<div class="brk">inclui cupom ${fmtVal(x.cup)}</div>` : ''}</td></tr>`).join('');
+  // Lotes do mês (regra 5: lotes separados, com a Folha de cada um, + total do mês).
+  const lts = _lotesComissaoPeriodo();
+  const totLts = +(lts.reduce((s, l) => s + l.total, 0)).toFixed(2);
+  const lotesTbl = lts.length ? `<h2 style="font-size:15px;margin:22px 0 6px">Lotes do mês</h2>
+    <table><thead><tr><th>Quem</th><th>Tipo</th><th class="c">Lote</th><th class="r">Pedidos</th><th class="r">Valor</th><th>Folha</th></tr></thead>
+    <tbody>${lts.map(l => `<tr><td>${esc(l.nome)}</td><td>${l.tipo}</td><td class="c">${l.lote}</td><td class="r">${l.qtd || '—'}</td><td class="r">${fmtVal(l.total)}</td><td>${l.folhaMes ? l.folhaMes.split('-').reverse().join('/') : '—'}</td></tr>`).join('')}</tbody>
+    <tfoot><tr><td colspan="4">TOTAL DO MÊS</td><td class="r">${fmtVal(totLts)}</td><td></td></tr></tfoot></table>` : '';
   const html = `<!doctype html><html><head><meta charset="utf-8"><title>Comissão ${mesLbl}</title>
     <style>body{font-family:Arial,Helvetica,sans-serif;margin:32px;color:#222}
     h1{font-size:19px;margin:0 0 2px} .sub{color:#666;font-size:12px;margin-bottom:18px}
-    table{border-collapse:collapse;width:100%;max-width:640px} th,td{border:1px solid #ccc;padding:7px 10px;font-size:13px;text-align:left}
-    th{background:#f3f3f3} .r{text-align:right} tfoot td{font-weight:bold;background:#fafafa} .brk{font-size:10px;color:#777;font-weight:normal;margin-top:2px}
+    table{border-collapse:collapse;width:100%;max-width:640px;margin-bottom:8px} th,td{border:1px solid #ccc;padding:7px 10px;font-size:13px;text-align:left}
+    th{background:#f3f3f3} .r{text-align:right} .c{text-align:center} tfoot td{font-weight:bold;background:#fafafa} .brk{font-size:10px;color:#777;font-weight:normal;margin-top:2px}
     @media print{.noprint{display:none}}</style></head><body>
     <h1>Relatório de Comissão</h1>
     <div class="sub">Competência: ${mesLbl} &nbsp;·&nbsp; Gestão RK</div>
     <table><thead><tr><th>Funcionário</th><th>Empresa</th><th class="r">Comissão</th></tr></thead>
     <tbody>${linhas}</tbody>
     <tfoot><tr><td colspan="2">TOTAL</td><td class="r">${fmtVal(tot)}</td></tr></tfoot></table>
+    ${lotesTbl}
     <div class="noprint" style="margin-top:20px"><button onclick="window.print()" style="padding:8px 14px;font-size:13px;cursor:pointer">🖨 Imprimir / Salvar PDF</button></div>
     <scr` + `ipt>setTimeout(function(){window.print()},350)</scr` + `ipt></body></html>`;
   const w = window.open('', '_blank');
@@ -21378,7 +21503,7 @@ async function carregarTudo() {
     else if (k==='comConferido') comConferido = v || {};
     else if (k==='metasComissao') metasComissao = v || {};
     else if (k==='comissaoFaixas') { if (v && v.cortes && v.seg) comissaoFaixas = v; }
-    else if (k==='comissaoFechada') comissaoFechada = v || {};
+    else if (k==='comissaoFechada') { comissaoFechada = v || {}; _migrarComissaoLotes(); }
     else if (k==='freteOverride') freteOverride = v || {};
     else if (k==='diferencaOverride') diferencaOverride = v || {};
     else if (k==='baseOverride') baseOverride = v || {};

@@ -91,6 +91,7 @@ async function fechar(page, s) {
     window.metaDoVendedor = () => 0;
     window.confirm = () => s.confirm;
     window.alert = () => {};
+    window.prompt = (msg, def) => def;      // _pedirMesFolha: aceita o mês padrão (= mês da comissão)
     window._pedirFuncRH = () => 'F1';
     window._fRow = () => ({ comissao: 0 });
     window.saveData = () => {};
@@ -116,13 +117,17 @@ test('Fechar com pedidos sem ✓ e usuário cancela o aviso: não fecha', async 
   expect(r).toBeNull();
 });
 
-test('Fechar confirmando: grava só os conferidos e a lista de ids em comissaoFechada.pedidos', async ({ page }) => {
+test('Fechar confirmando: grava o LOTE 1 só com os conferidos e a lista de ids em lotes[0].pedidos', async ({ page }) => {
   const erros = await abrir(page);
   const r = await fechar(page, { confirm: true, pedidos: [P('p1', 1000, 0.03), P('p2', 1000, 0.03), P('p3', 1000, 0.03)], conf: { p1: true, p2: true } });
   expect(r).not.toBeNull();
-  expect(r.total).toBeCloseTo(60, 2);
-  expect(r.qtd).toBe(2);
-  expect(r.pedidos).toEqual(['p1', 'p2']);
+  expect(Array.isArray(r.lotes)).toBe(true);
+  expect(r.lotes.length).toBe(1);        // primeiro fechamento = Lote 1
+  const l1 = r.lotes[0];
+  expect(l1.lote).toBe(1);
+  expect(l1.total).toBeCloseTo(60, 2);
+  expect(l1.qtd).toBe(2);
+  expect(l1.pedidos).toEqual(['p1', 'p2']);
   expect(erros, 'console limpo: ' + JSON.stringify(erros)).toEqual([]);
 });
 
