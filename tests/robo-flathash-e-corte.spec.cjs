@@ -56,6 +56,24 @@ test('_saveFlatSeMudou grava na 1ª vez e pula quando o conteúdo é igual', asy
   expect(r.mudouHash).toBe(true);
 });
 
+test('_saveFlatSeMudou com hashSrc ignora campo volátil (ex.: geradoEm do flatConferencias)', async ({ page }) => {
+  await abrir(page);
+  const r = await page.evaluate(async () => {
+    const H = {};
+    const semTs = (o) => { const { geradoEm, ..._resto } = o; return JSON.stringify(_resto); };
+    const a = { checks: [1, 2], geradoEm: 1000 };
+    const b = { checks: [1, 2], geradoEm: 99999 };   // só o timestamp mudou
+    const c = { checks: [1, 2, 3], geradoEm: 1000 };  // conteúdo de verdade mudou
+    const r1 = await _saveFlatSeMudou('flatConfTst', a, H, semTs(a)); // novo → grava
+    const r2 = await _saveFlatSeMudou('flatConfTst', b, H, semTs(b)); // só geradoEm → PULA
+    const r3 = await _saveFlatSeMudou('flatConfTst', c, H, semTs(c)); // checks mudou → grava
+    return { r1, r2, r3 };
+  });
+  expect(r.r1).toBe(true);
+  expect(r.r2).toBe(false);  // rodada sem mudança real não regrava (ignora geradoEm)
+  expect(r.r3).toBe(true);
+});
+
 test('robô (headless) NÃO tenta gravar chave não-flat; flat* passa', async ({ page }) => {
   await abrir(page);
   const r = await page.evaluate(async () => {

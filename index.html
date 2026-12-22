@@ -587,7 +587,7 @@ async function _sbToken() {
 const EMPRESA_ID = 'rokbox_financeiro';
 
 // Versão visível no topo (ajuda a confirmar se o navegador pegou a última publicação)
-const APP_VERSION = 'v858/10-911';
+const APP_VERSION = 'v859/10-912';
 
 // ── AVISO DE VERSÃO NOVA + trava de salvar em ABA VELHA ───────────────────────────────────────
 // Se o site publicado estiver com versão MAIS NOVA que esta aba, mostra uma faixa "clique p/ atualizar"
@@ -6638,8 +6638,10 @@ function _flatHash(str) {
 }
 // Grava um flat só se o conteúdo mudou (compara pelo hash guardado). Retorna true se gravou, false se pulou/falhou.
 // Só atualiza o hash guardado quando o banco confirmou (ok !== false), pra uma falha não "fingir" que gravou.
-async function _saveFlatSeMudou(key, data, hashes) {
-  const h = _flatHash(JSON.stringify(data));
+async function _saveFlatSeMudou(key, data, hashes, hashSrc) {
+  // hashSrc opcional: quando dado, o hash é calculado sobre ELE (não sobre data) — serve pra IGNORAR campos
+  // voláteis (ex.: o geradoEm do flatConferencias), pra uma rodada sem mudança real não regravar à toa.
+  const h = _flatHash(hashSrc != null ? hashSrc : JSON.stringify(data));
   if (hashes[key] === h) return false; // conteúdo idêntico ao já gravado → não grava
   const ok = await saveData(key, data);
   if (ok !== false) hashes[key] = h;
@@ -6815,7 +6817,10 @@ async function _syncPowerBI() {
   try {
     const _conf = _scanConferenciasCR();
     try { const c12 = _conferencia12(crFlat, cpFlat); _conf.checks = c12.checks; _conf.resumoChecks = c12.resumo; _conf.pendFechado = c12.pendFechado; _conf.geradoEm = c12.geradoEm; } catch (e) { console.warn('conferencia12 falhou:', e.message); }
-    if (await _saveFlatSeMudou('flatConferencias', _conf, _fhash)) _flatMudou = true;
+    // hash do flatConferencias IGNORA o geradoEm (timestamp): rodada sem mudança real não regrava (grava 0).
+    // O geradoEm CONTINUA sendo gravado quando houver mudança de verdade nos checks/resumo.
+    const _confHashSrc = (() => { try { const { geradoEm, ..._resto } = _conf; return JSON.stringify(_resto); } catch (e) { return null; } })();
+    if (await _saveFlatSeMudou('flatConferencias', _conf, _fhash, _confHashSrc)) _flatMudou = true;
   } catch (e) { console.warn('conferencias export falhou:', e.message); }
   // RECEBIMENTOS por pedido para o Painel (aba Recebimentos): usa a MESMA fonte da Conciliação
   // (getRecebimentosDoPedido → alocRecebGateway). Assim o Painel mostra a MESMA divisão, canal e data
@@ -21032,6 +21037,8 @@ try { window.perf = perf; window.perfReset = perfReset; window._perfAgg = _perfA
   try { renderRH = S('re-render Folha/RH', renderRH); } catch (e) {}
   try { renderBanco = S('re-render Banco', renderBanco); } catch (e) {}
   try { renderFluxo = S('re-render Fluxo', renderFluxo); } catch (e) {}
+  try { renderExtrato = S('re-render Extrato', renderExtrato); } catch (e) {}
+  try { renderDashboard = S('re-render Painel (Dashboard)', renderDashboard); } catch (e) {}
 })();
 // Trava de 2 min do botão (a Edge também trava no servidor). Retorna segundos que faltam, ou 0 se pode buscar.
 function _blingNowFaltamSeg(ultTs, agora) { const f = 120000 - ((agora || Date.now()) - (ultTs || 0)); return (ultTs && f > 0) ? Math.ceil(f / 1000) : 0; }
