@@ -24,6 +24,11 @@ function die(code, msg) { console.error('✘ ' + msg); process.exitCode = code; 
     page.on('pageerror', e => erros.push(String((e && e.message) || e)));
     page.on('console', m => { if (m.type() === 'error') erros.push(m.text()); });
 
+    // Marca que é o ROBÔ DE VERDADE (antes de qualquer script da página). O _saveDataNow usa isto pra NÃO tentar
+    // gravar chave não-flat (o RLS barraria de qualquer jeito) — some com as centenas de violações 403 por dia.
+    // Os flat* (o trabalho do robô) seguem normais. O navigator.webdriver continua marcando "versão sempre atual".
+    await page.addInitScript(() => { window.__ROBO = true; });
+
     await page.goto(URL_GESTAO, { waitUntil: 'domcontentloaded', timeout: 120000 });
 
     // Login + carga de dados (mesma sequência do app: _sbLogin -> _bootPosLogin)

@@ -587,7 +587,7 @@ async function _sbToken() {
 const EMPRESA_ID = 'rokbox_financeiro';
 
 // Versão visível no topo (ajuda a confirmar se o navegador pegou a última publicação)
-const APP_VERSION = 'v857/10-910';
+const APP_VERSION = 'v858/10-911';
 
 // ── AVISO DE VERSÃO NOVA + trava de salvar em ABA VELHA ───────────────────────────────────────
 // Se o site publicado estiver com versão MAIS NOVA que esta aba, mostra uma faixa "clique p/ atualizar"
@@ -597,6 +597,10 @@ let _versaoVelha = false;      // o publicado está mais novo que ESTA aba
 let _versaoNovaSelo = '';      // selo do publicado (p/ a faixa)
 let _ultChecagemVer = 0;
 function _ehRoboVer() { try { return navigator.webdriver === true || window.__ROBO === true; } catch (e) { return false; } }
+// ROBÔ DE VERDADE (o Power BI headless): o robo/sync.cjs liga window.__ROBO no boot. Diferente de _ehRoboVer (que
+// também é true no gate por causa do navigator.webdriver), isto NÃO liga no gate — por isso o corte de gravação
+// não-flat do robô só atinge o robô real (e os testes que ligam __ROBO de propósito), nunca os demais testes.
+function _ehRoboReal() { try { return window.__ROBO === true; } catch (e) { return false; } }
 function _verNums(v) { return (String(v || '').match(/\d+/g) || []).map(Number); } // 'v815/10-868' → [815,10,868]
 function _publicadoMaisNovo(pub, atual) { const a = _verNums(pub), b = _verNums(atual); const n = Math.max(a.length, b.length); for (let i = 0; i < n; i++) { const x = a[i] || 0, y = b[i] || 0; if (x !== y) return x > y; } return false; } // só true se pub > atual (rollback/empate = false)
 async function _checarVersao(force) {
@@ -949,6 +953,16 @@ function _idSeguro(key, arr) {
   return true;
 }
 async function _saveDataNow(key, data, opts) {
+  // ROBÔ (headless, role robo): o RLS do banco só deixa ele gravar flat*. No boot do robô o carregarTudo roda
+  // Bling/vincular/baixa/extrato EM MEMÓRIA (pra os flat* saírem idênticos) e isso TENTARIA gravar chaves não-flat
+  // (pedidos, blingSyncLog, blingPendencias, ajustesMesFechado, recebimentosConsolidado) — todas barradas pelo RLS
+  // (403). Pra não bater na porta trancada à toa, o robô NEM TENTA gravar chave não-flat: sai aqui sem HTTP, sem
+  // marcar como salva, sem aviso de erro/concorrência e sem mexer em pendência. Os flat* (o trabalho dele) seguem
+  // normais. A trava DE VERDADE continua sendo o RLS no banco; isto é só pra não gerar 403 à toa. Os números do
+  // Painel não mudam: o robô calcula tudo igual, só deixa de disparar a gravação que já era bloqueada.
+  // Casa com window.__ROBO (que o robo/sync.cjs liga no boot), NÃO com _ehRoboVer(): no gate (Playwright) o
+  // navigator.webdriver é true, e _ehRoboVer() seria true à toa — cortaria gravações não-flat dos OUTROS testes.
+  if (_ehRoboReal() && !/^flat/.test(key)) return false;
   // TRAVA DE ABA VELHA: se o publicado está mais novo, NÃO grava (evita rodar sem as travas novas) e avisa O QUE
   // ficou sem salvar. O robô (headless) e o gate passam (navigator.webdriver) — e o robô é sempre a versão atual.
   if (_versaoVelha && !_ehRoboVer()) { _bloquearSalvarVelha(key); return false; }
@@ -6608,8 +6622,33 @@ function _conferencia12(crFlat, cpFlat) {
   const resumo = { verde: checks.filter(c => c.cor === 'verde').length, amarelo: checks.filter(c => c.cor === 'amarelo').length, vermelho: checks.filter(c => c.cor === 'vermelho').length };
   return { checks, resumo, pendFechado: _pend, geradoEm: Date.now() };
 }
+// HASH-GATE dos flat*: o robô (e o botão ☁ Power BI) recalculam os 6 flat* toda rodada (~3,3 MB). Se o conteúdo não
+// mudou, não adianta regravar (WAL/checkpoint à toa no banco). Guardamos um hash pequeno de cada flat na chave
+// 'flatHashes' (flat* → o robô pode gravar) e só gravamos o flat quando o hash muda. Hash determinístico (djb2+sdbm
+// + tamanho) ~64 bits: colisão (2 conteúdos diferentes com mesmo hash = update perdido) é desprezível.
+function _flatHash(str) {
+  str = String(str);
+  let h1 = 5381, h2 = 0;
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i);
+    h1 = ((h1 << 5) + h1 + c) | 0;              // djb2
+    h2 = (c + (h2 << 6) + (h2 << 16) - h2) | 0; // sdbm
+  }
+  return str.length + ':' + (h1 >>> 0).toString(36) + ':' + (h2 >>> 0).toString(36);
+}
+// Grava um flat só se o conteúdo mudou (compara pelo hash guardado). Retorna true se gravou, false se pulou/falhou.
+// Só atualiza o hash guardado quando o banco confirmou (ok !== false), pra uma falha não "fingir" que gravou.
+async function _saveFlatSeMudou(key, data, hashes) {
+  const h = _flatHash(JSON.stringify(data));
+  if (hashes[key] === h) return false; // conteúdo idêntico ao já gravado → não grava
+  const ok = await saveData(key, data);
+  if (ok !== false) hashes[key] = h;
+  return ok !== false;
+}
 async function _syncPowerBI() {
   _invalidarAloc();
+  const _fhash = (await loadData('flatHashes')) || {}; // hashes dos flat* já gravados (vazio = grava todos)
+  let _flatMudou = false;                              // só regrava 'flatHashes' no fim se algum flat mudou
   const dISO = v => { const d = v instanceof Date ? v : (v ? new Date(v) : null); return (d && !isNaN(d)) ? (d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0')) : null; };
   // CR: reconstrói a lista do ZERO num elemento SOLTO (fora da tela). Assim independe do que está renderizado agora
   // e de qualquer filtro (num div solto os querySelector de filtro dão null → _linhasCRExport nasce COMPLETO, sem
@@ -6741,8 +6780,8 @@ async function _syncPowerBI() {
     console.warn('[flatCR] remontagem incompleta (' + crFlat.length + ' x antes ' + _nAnt + ') — NÃO gravei por cima.');
     return { abortado: true, cr: crFlat.length, crAnterior: _nAnt };
   }
-  await saveData('flatCR', crFlat);
-  await saveData('flatCP', cpFlat);
+  if (await _saveFlatSeMudou('flatCR', crFlat, _fhash)) _flatMudou = true;
+  if (await _saveFlatSeMudou('flatCP', cpFlat, _fhash)) _flatMudou = true;
   // VENDAS: 1 linha por pedido, JÁ com a operação (Venda/Troca/Amostra…) e a DEVOLUÇÃO abatida por pedido
   // (a mesma conta da tela de Vendas: devolução vai pro pedido do crédito, com teto no valor do pedido, só Venda+Troca).
   const _devPorPed = (() => { try { return devolPorPedidoMap().porPed || {}; } catch (e) { return {}; } })();
@@ -6771,12 +6810,12 @@ async function _syncPowerBI() {
       mesesVF.forEach(m => (vendasFechado[m] || []).forEach(r => vendasFlat.push(r)));
     }
   } catch (e) { console.warn('vendasFechado swap falhou:', e.message); }
-  await saveData('flatVendas', vendasFlat);
-  try { await saveData('flatBalancete', _exportBalancete()); } catch (e) { console.warn('balancete export falhou:', e.message); }
+  if (await _saveFlatSeMudou('flatVendas', vendasFlat, _fhash)) _flatMudou = true;
+  try { if (await _saveFlatSeMudou('flatBalancete', _exportBalancete(), _fhash)) _flatMudou = true; } catch (e) { console.warn('balancete export falhou:', e.message); }
   try {
     const _conf = _scanConferenciasCR();
     try { const c12 = _conferencia12(crFlat, cpFlat); _conf.checks = c12.checks; _conf.resumoChecks = c12.resumo; _conf.pendFechado = c12.pendFechado; _conf.geradoEm = c12.geradoEm; } catch (e) { console.warn('conferencia12 falhou:', e.message); }
-    await saveData('flatConferencias', _conf);
+    if (await _saveFlatSeMudou('flatConferencias', _conf, _fhash)) _flatMudou = true;
   } catch (e) { console.warn('conferencias export falhou:', e.message); }
   // RECEBIMENTOS por pedido para o Painel (aba Recebimentos): usa a MESMA fonte da Conciliação
   // (getRecebimentosDoPedido → alocRecebGateway). Assim o Painel mostra a MESMA divisão, canal e data
@@ -6797,9 +6836,11 @@ async function _syncPowerBI() {
       });
       recebFlat[String(p.id)] = { bruto: +bruto.toFixed(2), taxa: +taxa.toFixed(2), liq: +liq.toFixed(2), dev: +dev.toFixed(2), linhas };
     });
-    await saveData('flatReceb', recebFlat);
+    if (await _saveFlatSeMudou('flatReceb', recebFlat, _fhash)) _flatMudou = true;
   } catch (e) { console.warn('flatReceb export falhou:', e.message); }
-  return { cr: crFlat.length, cp: cpFlat.length, vendas: vendasFlat.length };
+  // Grava os hashes só se ALGUM flat mudou (chave pequena; flat* → o robô pode gravar). Se nada mudou, 0 gravações.
+  if (_flatMudou) { try { await saveData('flatHashes', _fhash); } catch (e) { console.warn('flatHashes falhou:', e.message); } }
+  return { cr: crFlat.length, cp: cpFlat.length, vendas: vendasFlat.length, gravou: _flatMudou };
 }
 // BALANCETE pro painel: extrato categorizado (mesma lógica do renderFluxo/Balancete), 1 linha por lançamento
 // {mes, emp, tipo:R/D, grupo, sub, valor}. O painel PIVOTA (empresa nas colunas, grupo/sub nas linhas, filtro de mês).
@@ -6925,6 +6966,14 @@ function _balanceteCR() { if (_balVerCR === _dataVersion && _balCacheCR) return 
 // Congela a FOTO oficial do Balancete de um mês fechado = cálculo ao vivo COM o gross-up de estorno DAQUELE mês
 // (os demais meses fechados não entram). Depois disso o mês fica imune a recálculo. Reversível: basta apagar a chave.
 async function _congelarBalanceteMes(mes) {
+  // TRAVA: não regrava a foto de um mês que JÁ TEM foto oficial (= já está fechado). O ÚNICO lugar que chama isto é o
+  // fecharMes, e lá o mês AINDA NÃO entrou em mesesFechados quando chegamos aqui (o push é DEPOIS de gravar a foto),
+  // então o fechamento normal passa. Reabrir→refechar também: reabrir tira o mês de mesesFechados, então a foto é
+  // regenerada com os dados atuais. Isto só barra uma regravação acidental da foto de um mês que continua fechado.
+  if ((typeof mesesFechados !== 'undefined' && mesesFechados || []).includes(mes)) {
+    const _ja = (balanceteFechado && balanceteFechado[mes]) || [];
+    return { n: _ja.length, ok: true, jaTinha: true };
+  }
   const r = _exportBalancete({ grossUpMeses: [mes], semFoto: true });
   // AGREGA por emp|tipo|grupo|sub|col (o Painel já soma por esses níveis, então o balancete fica idêntico na tela,
   // só menor). Mantém a foto compacta e estável.
