@@ -110,6 +110,7 @@
     <button class="aba" data-t="nf" onclick="setAba('nf')">📑 NF</button>
     <button class="aba" data-t="margempl" onclick="setAba('margempl')">🧵 Margem PL</button>
     <button class="aba" data-t="dre" onclick="setAba('dre')">📈 DRE</button>
+    <button class="aba" data-t="despvar" onclick="setAba('despvar')">📉 Despesas ±</button>
     <button class="aba" data-t="acessos" onclick="setAba('acessos')">🔑 Acessos</button>
     <button class="aba" data-t="historico" onclick="setAba('historico')">📝 Histórico</button>
     <button class="aba" data-t="conferencia" onclick="setAba('conferencia')">🛡 Conferência</button>
@@ -211,6 +212,10 @@
 
   <div id="aba-dre" style="display:none">
     <div id="dre-conteudo"></div>
+  </div>
+
+  <div id="aba-despvar" style="display:none">
+    <div id="despvar-conteudo"></div>
   </div>
 
   <div id="aba-acessos" style="display:none">
@@ -775,7 +780,7 @@ function _mesesDisponiveis(){ // de jun até o último vencimento em aberto (pra
   const [fy,fm]=fim.split('-').map(Number); const arr=[]; let y=2026,m=6; while(y<fy||(y===fy&&m<=fm)){ arr.push(y+'-'+String(m).padStart(2,'0')); m++; if(m>12){m=1;y++;} } return arr.reverse();
 }
 function _popMesSel(){ const s=document.getElementById('mes-sel'); if(!s) return; const cur=mesSel||mesAtual(); s.innerHTML=_mesesDisponiveis().map(mm=>{ const nome=new Date(mm+'-01T12:00:00').toLocaleDateString('pt-BR',{month:'long',year:'numeric'}); return `<option value="${mm}" ${mm===cur?'selected':''}>${nome.charAt(0).toUpperCase()+nome.slice(1)}</option>`; }).join(''); }
-function mudarMes(v){ mesSel=v; carregar(); const b=document.getElementById('aba-balancete'); if(b && b.style.display!=='none') renderBalancete(); const f=document.getElementById('aba-fechamento'); if(f && f.style.display!=='none') renderFechamento(); const g=document.getElementById('aba-margem'); if(g && g.style.display!=='none') renderMargem(); const rc=document.getElementById('aba-recebimentos'); if(rc && rc.style.display!=='none') renderRecebimentos(); const nf=document.getElementById('aba-nf'); if(nf && nf.style.display!=='none') renderNF(); const dr=document.getElementById('aba-dre'); if(dr && dr.style.display!=='none') renderDRE(); } // atualiza balancete/fechamento/margem/recebimentos/NF/DRE se estiverem abertos
+function mudarMes(v){ mesSel=v; carregar(); const b=document.getElementById('aba-balancete'); if(b && b.style.display!=='none') renderBalancete(); const f=document.getElementById('aba-fechamento'); if(f && f.style.display!=='none') renderFechamento(); const g=document.getElementById('aba-margem'); if(g && g.style.display!=='none') renderMargem(); const rc=document.getElementById('aba-recebimentos'); if(rc && rc.style.display!=='none') renderRecebimentos(); const nf=document.getElementById('aba-nf'); if(nf && nf.style.display!=='none') renderNF(); const dr=document.getElementById('aba-dre'); if(dr && dr.style.display!=='none') renderDRE(); const dv=document.getElementById('aba-despvar'); if(dv && dv.style.display!=='none') renderDespVar(); } // atualiza balancete/fechamento/margem/recebimentos/NF/DRE/Despesas± se estiverem abertos
 // ══════════════════════════════════════════════════════════════════════════════════════════
 // DRE por COMPETÊNCIA (admin) — 3 visões (Rokbox/Rk/Total), meses em colunas, modelo gerencial.
 // Receita pela data da NF (senão pedido), venda+troca sem amostra. Valores REAIS: taxas dos
@@ -1035,7 +1040,91 @@ async function setDreDesc(mes, val){
   try{ await _skPL('dreDescontos', descK); }catch(e){ try{ await saveData('dreDescontos', descK); }catch(_){} }
   renderDRE();
 }
-function setAba(t){ if(!ehAdmin() && !ABAS_DIRETOR.includes(t)) t='fluxo'; mesSel=mesSel; document.querySelectorAll('.aba').forEach(b=>b.classList.toggle('on',b.dataset.t===t)); document.getElementById('aba-fluxo').style.display=(t==='fluxo')?'':'none'; document.getElementById('aba-balancete').style.display=(t==='balancete')?'':'none'; document.getElementById('aba-fechamento').style.display=(t==='fechamento')?'':'none'; document.getElementById('aba-margem').style.display=(t==='margem')?'':'none'; document.getElementById('aba-recebimentos').style.display=(t==='recebimentos')?'':'none'; document.getElementById('aba-nf').style.display=(t==='nf')?'':'none'; document.getElementById('aba-margempl').style.display=(t==='margempl')?'':'none'; document.getElementById('aba-dre').style.display=(t==='dre')?'':'none'; document.getElementById('aba-acessos').style.display=(t==='acessos')?'':'none'; document.getElementById('aba-historico').style.display=(t==='historico')?'':'none'; document.getElementById('aba-conferencia').style.display=(t==='conferencia')?'':'none'; if(t==='balancete') renderBalancete(); if(t==='fechamento') renderFechamento(); if(t==='margem') renderMargem(); if(t==='recebimentos') renderRecebimentos(); if(t==='nf') renderNF(); if(t==='margempl') renderMargemPL(); if(t==='dre') renderDRE(); if(t==='acessos') renderAcessos(); if(t==='historico') renderHistorico(); if(t==='conferencia') renderConferencia(); }
+// ══════════════════════════════════════════════════════════════════════════════════════════
+// DESPESAS ± (admin, SÓ LEITURA) — o que aumentou e o que diminuiu, por categoria do Contas a Pagar.
+// MESMA base do DRE: contasPagar por COMPETÊNCIA (Competencia.despesa), pula cancelado. FORA (igual ao DRE):
+// estornos, investimentos, produção que vira estoque (CMV) e transferências entre contas. NÃO grava nada.
+// ══════════════════════════════════════════════════════════════════════════════════════════
+let _dvView='Total';
+let _dvAberta=null;   // categoria expandida (mostra as contas do mês e do anterior)
+let _dvCache=null;    // {mSel,mPrev,linhas:{cat:{mSel:[...],prev:[...]}}}
+function setDvView(v){ _dvView=v; _dvAberta=null; renderDespVar(); }
+function _dvToggle(catEnc){ const c=decodeURIComponent(catEnc); _dvAberta=(_dvAberta===c)?null:c; renderDespVar(); }
+function _dvEmpLabel(e){ return (typeof NFRegras!=='undefined'?NFRegras.empLabel(e):((/rk/i.test(e)&&!/rokbox/i.test(e))?'Rk':'Rokbox')); }
+function _dvMesAnterior(m,n){ let a=m.split('-').map(Number),y=a[0],mo=a[1]; mo-=n; while(mo<1){mo+=12;y--;} return y+'-'+String(mo).padStart(2,'0'); }
+function _dvVenc(c){ const v=c.vencimento||c.dataPag||c.data; if(!v) return '—'; const s=String(v).slice(0,10); const mo=/^(\d{4})-(\d{2})-(\d{2})/.exec(s); return mo?mo[3]+'/'+mo[2]+'/'+mo[1]:s; }
+function _dvMlbl(m){ const d=new Date(m+'-01T12:00:00'); const s=d.toLocaleDateString('pt-BR',{month:'short',year:'2-digit'}); return s.charAt(0).toUpperCase()+s.slice(1); }
+async function renderDespVar(){
+  const el=document.getElementById('despvar-conteudo'); if(!el) return;
+  if(!ehAdmin()){ el.innerHTML='<div class="card">Apenas admin.</div>'; return; }
+  if(!_FIN){ el.innerHTML='<div class="card">Carregando…</div>'; return; }
+  el.innerHTML='<div class="card">Calculando…</div>';
+  let cpRaw=[]; try{ cpRaw=(await gk('contasPagar'))||[]; }catch(e){}
+  const mSel=mesSel||mesAtual();
+  const mPrev=_dvMesAnterior(mSel,1), m2=_dvMesAnterior(mSel,2), m3=_dvMesAnterior(mSel,3);
+  const meses=[mSel,mPrev,m2,m3];
+  const V=_dvView;
+  const _TRANSF=/transfer|resgate|aplica[çc]/i;
+  const _FORA=new Set(['DED_ESTORNO','FORA_INVEST','FORA_PRODUCAO']);   // estorno/investimento/produção(vira CMV)
+  const catOf=c=>(c.categoria&&String(c.categoria).trim())||(c.descricao&&String(c.descricao).trim())||'(sem)';
+  const soma={}; meses.forEach(m=>soma[m]={});
+  const linhas={};
+  cpRaw.forEach(c=>{
+    if(c.cancelado||c.situacao==='Cancelado') return;
+    const M=_compDespesa(c); if(meses.indexOf(M)<0) return;
+    const cat=catOf(c);
+    if(_FORA.has(_dreBalde(cat))) return;
+    if(_TRANSF.test(cat)) return;
+    const empRaw=(c.empresa||'').trim(); const E=empRaw?_dvEmpLabel(empRaw):'SemEmp';
+    if(V==='Rokbox' && E!=='Rokbox') return;
+    if(V==='Rk' && E!=='Rk') return;
+    const v=+c.valor||0;
+    soma[M][cat]=(soma[M][cat]||0)+v;
+    if(M===mSel||M===mPrev){ (linhas[cat]=linhas[cat]||{mSel:[],prev:[]})[M===mSel?'mSel':'prev'].push({forn:(c.fornecedor||c.descricao||'(sem)'),valor:v,venc:_dvVenc(c)}); }
+  });
+  _dvCache={mSel,mPrev,linhas};
+  const cats=[...new Set([...Object.keys(soma[mSel]),...Object.keys(soma[mPrev])])];
+  const rows=cats.map(cat=>{
+    const a=+(soma[mSel][cat]||0), b=+(soma[mPrev][cat]||0);
+    const media3=(((soma[mPrev][cat]||0)+(soma[m2][cat]||0)+(soma[m3][cat]||0))/3);
+    return { cat, atual:+a.toFixed(2), ant:+b.toFixed(2), delta:+(a-b).toFixed(2), pct:(b>0.005?((a-b)/b*100):null), nova:(b<0.005&&a>0.005), media3:+media3.toFixed(2), dMedia:+(a-media3).toFixed(2) };
+  }).filter(r=>Math.abs(r.atual)>0.005||Math.abs(r.ant)>0.005);
+  rows.sort((x,y)=>y.delta-x.delta);   // maiores altas primeiro, maiores quedas no fim
+  el.innerHTML=_dvHTML(mSel,mPrev,rows);
+}
+function _dvHTML(mSel,mPrev,rows){
+  const V=_dvView;
+  const tabs=['Rokbox','Rk','Total'].map(v=>'<button class="aba" style="padding:5px 14px;font-size:13px;'+(v===V?'background:linear-gradient(180deg,#1f6feb33,#1f6feb11);color:#fff;border-color:#1f6feb':'')+'" onclick="setDvView(\''+v+'\')">'+v+'</button>').join(' ');
+  const arrow=d=> d>0.005?'<span style="color:#e5484d">▲</span>':(d<-0.005?'<span style="color:#30a46c">▼</span>':'');
+  const corD=d=> d>0.005?'color:#e5484d':(d<-0.005?'color:#30a46c':'color:var(--muted)');
+  const H='<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px"><b>Despesas: o que aumentou e o que diminuiu</b> '+tabs+' <span style="color:var(--muted);font-size:12px">'+_dvMlbl(mSel)+' × '+_dvMlbl(mPrev)+' · visão '+V+'</span></div>';
+  const nota='<div style="color:var(--muted);font-size:11px;margin:4px 0 12px">Base: Contas a Pagar por competência (igual ao DRE). <span style="color:#e5484d">▲ subiu</span> · <span style="color:#30a46c">▼ caiu</span>. Fora: estornos, investimentos, produção que vira estoque (CMV) e transferências entre contas. '+(V==='Total'?'Inclui contas sem empresa.':'Contas sem empresa aparecem só no Total.')+' Só leitura, não grava nada. Clique numa categoria para ver as contas do mês e do anterior.</div>';
+  if(!rows.length) return H+nota+'<div class="card">Sem despesas nesse mês.</div>';
+  const fmtPct=r=> r.nova?'<span style="color:#e5484d;font-weight:700">nova</span>':(r.pct==null?'—':((r.pct>0?'+':'')+r.pct.toFixed(0)+'%'));
+  const totA=rows.reduce((s,r)=>s+r.atual,0), totB=rows.reduce((s,r)=>s+r.ant,0); const totD=+(totA-totB).toFixed(2);
+  let body='';
+  rows.forEach(r=>{
+    const enc=encodeURIComponent(r.cat); const aberta=(_dvAberta===r.cat);
+    body+='<tr style="cursor:pointer;border-top:1px solid var(--line,#233)" onclick="_dvToggle(\''+enc+'\')">'
+      +'<td style="white-space:nowrap">'+(aberta?'▾ ':'▸ ')+r.cat+(r.nova?' <span style="background:#e5484d;color:#fff;font-size:9px;padding:1px 5px;border-radius:7px">NOVA</span>':'')+'</td>'
+      +'<td class="v">'+brl(r.atual)+'</td>'
+      +'<td class="v" style="color:var(--muted)">'+brl(r.ant)+'</td>'
+      +'<td class="v" style="'+corD(r.delta)+'">'+arrow(r.delta)+' '+brl(Math.abs(r.delta))+'</td>'
+      +'<td class="v" style="'+corD(r.delta)+'">'+fmtPct(r)+'</td>'
+      +'<td class="v" style="color:var(--muted)">'+brl(r.media3)+'</td>'
+      +'<td class="v" style="'+corD(r.dMedia)+'">'+arrow(r.dMedia)+' '+brl(Math.abs(r.dMedia))+'</td></tr>';
+    if(aberta) body+=_dvDetalheHTML(r.cat,mSel,mPrev);
+  });
+  const tot='<tr style="font-weight:800;background:var(--bg2,#0d1117);border-top:2px solid var(--line,#233)"><td>TOTAL despesas</td><td class="v">'+brl(totA)+'</td><td class="v" style="color:var(--muted)">'+brl(totB)+'</td><td class="v" style="'+corD(totD)+'">'+arrow(totD)+' '+brl(Math.abs(totD))+'</td><td class="v"></td><td class="v"></td><td class="v"></td></tr>';
+  const tbl='<div style="overflow-x:auto"><table class="bal" style="width:100%;font-size:12px;border-collapse:collapse"><thead><tr><th style="text-align:left">Categoria</th><th class="v">'+_dvMlbl(mSel)+'</th><th class="v">'+_dvMlbl(mPrev)+'</th><th class="v">Variação R$</th><th class="v">%</th><th class="v">Média 3m ant.</th><th class="v">× média</th></tr></thead><tbody>'+body+tot+'</tbody></table></div>';
+  return H+nota+tbl;
+}
+function _dvDetalheHTML(cat,mSel,mPrev){
+  const d=(_dvCache&&_dvCache.linhas&&_dvCache.linhas[cat])||{mSel:[],prev:[]};
+  const lista=(arr,titulo)=>{ const soma=arr.reduce((s,x)=>s+x.valor,0); const ls=arr.slice().sort((a,b)=>b.valor-a.valor).map(x=>'<tr><td style="padding:1px 8px">'+x.forn+'</td><td class="v" style="padding:1px 8px">'+brl(x.valor)+'</td><td class="v" style="padding:1px 8px;color:var(--muted)">'+x.venc+'</td></tr>').join('')||'<tr><td colspan="3" style="padding:1px 8px;color:var(--muted)">(sem contas)</td></tr>'; return '<div style="flex:1;min-width:250px"><div style="font-weight:700;margin-bottom:3px">'+titulo+' <span style="color:var(--muted);font-weight:400">'+brl(soma)+'</span></div><table style="width:100%;font-size:11px;border-collapse:collapse"><thead><tr style="color:var(--muted)"><th style="text-align:left;padding:1px 8px">Fornecedor</th><th class="v" style="padding:1px 8px">Valor</th><th class="v" style="padding:1px 8px">Vencimento</th></tr></thead><tbody>'+ls+'</tbody></table></div>'; };
+  return '<tr><td colspan="7" style="background:var(--bg2,#0d1117);padding:8px 10px"><div style="display:flex;gap:24px;flex-wrap:wrap">'+lista(d.mSel,_dvMlbl(mSel))+lista(d.prev,_dvMlbl(mPrev))+'</div></td></tr>';
+}
+function setAba(t){ if(!ehAdmin() && !ABAS_DIRETOR.includes(t)) t='fluxo'; mesSel=mesSel; document.querySelectorAll('.aba').forEach(b=>b.classList.toggle('on',b.dataset.t===t)); document.getElementById('aba-fluxo').style.display=(t==='fluxo')?'':'none'; document.getElementById('aba-balancete').style.display=(t==='balancete')?'':'none'; document.getElementById('aba-fechamento').style.display=(t==='fechamento')?'':'none'; document.getElementById('aba-margem').style.display=(t==='margem')?'':'none'; document.getElementById('aba-recebimentos').style.display=(t==='recebimentos')?'':'none'; document.getElementById('aba-nf').style.display=(t==='nf')?'':'none'; document.getElementById('aba-margempl').style.display=(t==='margempl')?'':'none'; document.getElementById('aba-dre').style.display=(t==='dre')?'':'none'; document.getElementById('aba-despvar').style.display=(t==='despvar')?'':'none'; document.getElementById('aba-acessos').style.display=(t==='acessos')?'':'none'; document.getElementById('aba-historico').style.display=(t==='historico')?'':'none'; document.getElementById('aba-conferencia').style.display=(t==='conferencia')?'':'none'; if(t==='balancete') renderBalancete(); if(t==='fechamento') renderFechamento(); if(t==='margem') renderMargem(); if(t==='recebimentos') renderRecebimentos(); if(t==='nf') renderNF(); if(t==='margempl') renderMargemPL(); if(t==='dre') renderDRE(); if(t==='despvar') renderDespVar(); if(t==='acessos') renderAcessos(); if(t==='historico') renderHistorico(); if(t==='conferencia') renderConferencia(); }
 
 // ══ FECHAMENTO DO MÊS — relatório limpo (claro) pro diretor, com evolução dos meses e botão de PDF ══
 function renderFechamento(){
@@ -2683,7 +2772,7 @@ async function renderMargemPL() {
 }
 
 // Auto-atualização: recarrega sozinho quando sai versão nova (mata o cache do navegador)
-const BUILD='2026-11-25.8';
+const BUILD='2026-12-28.1';
 try{ const _sb=document.getElementById('selo-build'); if(_sb) _sb.textContent='BUILD '+BUILD; }catch(e){} // selo visível da versão no rodapé
 let _verChk=false;
 function _gateVisivel(){ const g=document.getElementById('gate'); return !!(g && getComputedStyle(g).display!=='none'); }
