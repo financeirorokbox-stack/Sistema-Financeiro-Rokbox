@@ -1042,38 +1042,79 @@ async function setDreDesc(mes, val){
 }
 // ══════════════════════════════════════════════════════════════════════════════════════════
 // DESPESAS ± (admin, SÓ LEITURA) — o que aumentou e o que diminuiu, por categoria do Contas a Pagar.
-// MESMA base do DRE: contasPagar por COMPETÊNCIA (Competencia.despesa), pula cancelado. FORA (igual ao DRE):
-// estornos, investimentos, produção que vira estoque (CMV) e transferências entre contas. NÃO grava nada.
+// Base = FLUXO DE CAIXA (mês do PAGAMENTO; se não paga, mês do vencimento), NÃO competência (o DRE é por
+// competência e NÃO é tocado aqui). Entram todas as saídas reais (CMV/produção, empréstimos, estornos);
+// ficam de fora só transferências entre contas próprias e aplicações/resgates. Cancelada não entra. NÃO grava nada.
 // ══════════════════════════════════════════════════════════════════════════════════════════
 let _dvView='Total';
 let _dvAberta=null;   // categoria expandida (mostra as contas do mês e do anterior)
 let _dvCache=null;    // {mSel,mPrev,linhas:{cat:{mSel:[...],prev:[...]}}}
+let _dvJust={};       // justificativas manuais: { 'AAAA-MM|empresa|categoria': {texto,em,por} }
+let _dvMsel=null;     // mês escolhido (usado pela pista automática e pela chave da justificativa)
 function setDvView(v){ _dvView=v; _dvAberta=null; renderDespVar(); }
 function _dvToggle(catEnc){ const c=decodeURIComponent(catEnc); _dvAberta=(_dvAberta===c)?null:c; renderDespVar(); }
 function _dvEmpLabel(e){ return (typeof NFRegras!=='undefined'?NFRegras.empLabel(e):((/rk/i.test(e)&&!/rokbox/i.test(e))?'Rk':'Rokbox')); }
 function _dvMesAnterior(m,n){ let a=m.split('-').map(Number),y=a[0],mo=a[1]; mo-=n; while(mo<1){mo+=12;y--;} return y+'-'+String(mo).padStart(2,'0'); }
 function _dvVenc(c){ const v=c.vencimento||c.dataPag||c.data; if(!v) return '—'; const s=String(v).slice(0,10); const mo=/^(\d{4})-(\d{2})-(\d{2})/.exec(s); return mo?mo[3]+'/'+mo[2]+'/'+mo[1]:s; }
+// MÊS DE CAIXA: a conta cai no mês em que foi PAGA (dataPag); se ainda não foi paga, no mês do VENCIMENTO.
+function _dvMesCaixa(c){ let base=c.dataPag||c.vencimento; if(!base) return ''; if(base instanceof Date) base=base.toISOString(); const mo=/(\d{4})-(\d{2})/.exec(String(base)); return mo?mo[1]+'-'+mo[2]:''; }
 function _dvMlbl(m){ const d=new Date(m+'-01T12:00:00'); const s=d.toLocaleDateString('pt-BR',{month:'short',year:'2-digit'}); return s.charAt(0).toUpperCase()+s.slice(1); }
+function _dvEsc(s){ return String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+// PISTA automática (só leitura): compara as contas dos 2 meses por FORNECEDOR e mostra as 2–3 maiores causas
+// da variação (conta nova, conta que saiu, conta que mudou de → para), além da contagem de contas.
+function _dvPista(cat){
+  const d=(_dvCache&&_dvCache.linhas&&_dvCache.linhas[cat])||{mSel:[],prev:[]};
+  const agg=arr=>{ const m={}; arr.forEach(x=>{ const k=x.forn||'(sem)'; m[k]=(m[k]||0)+x.valor; }); return m; };
+  const A=agg(d.mSel), B=agg(d.prev); const nA=d.mSel.length, nB=d.prev.length;
+  if(!nA && !nB) return '';
+  const forns=[...new Set([...Object.keys(A),...Object.keys(B)])];
+  const causas=forns.map(f=>{ const a=+(A[f]||0), b=+(B[f]||0); return {f,a,b,delta:+(a-b).toFixed(2)}; })
+    .filter(c=>Math.abs(c.delta)>0.005).sort((x,y)=>Math.abs(y.delta)-Math.abs(x.delta)).slice(0,3);
+  const cont=nA+' conta'+(nA!==1?'s':'')+' em '+_dvMlbl(_dvMsel)+' × '+nB+' em '+_dvMlbl(_dvMesAnterior(_dvMsel,1));
+  const txt=causas.map(c=>{ const f=_dvEsc(c.f);
+    if(c.b<0.005) return f+' <span style="color:#e5484d">novo +'+brl(c.a)+'</span>';
+    if(c.a<0.005) return f+' <span style="color:#30a46c">saiu −'+brl(c.b)+'</span>';
+    return f+' '+brl(c.b)+'→'+brl(c.a); });
+  return '<div style="color:var(--muted);font-size:10px;margin-top:2px;white-space:normal;max-width:470px">↳ '+cont+(txt.length?' · '+txt.join(' · '):'')+'</div>';
+}
+function _dvJustKey(cat){ return _dvMsel+'|'+_dvView+'|'+cat; }
+function _dvJustHTML(cat){
+  const j=_dvJust[_dvJustKey(cat)]; const enc=encodeURIComponent(cat);
+  const btn=lbl=>'<span onclick="event.stopPropagation();editarJustDesp(\''+enc+'\')" title="Escrever/editar a justificativa (só anotação, não muda nada)" style="cursor:pointer;color:#1f6feb;font-size:11px;margin-left:6px">'+lbl+'</span>';
+  if(j&&j.texto){ const quando=j.em?String(j.em).slice(0,10).split('-').reverse().join('/'):''; return '<div style="font-size:10px;margin-top:2px;color:#bfe6cc;font-style:italic;white-space:normal;max-width:470px">📝 '+_dvEsc(j.texto)+' <span style="color:var(--muted);font-style:normal">('+_dvEsc(j.por||'')+(quando?' · '+quando:'')+')</span>'+btn('✎')+'</div>'; }
+  return '<div style="font-size:10px;margin-top:2px">'+btn('📝 justificar')+'</div>';
+}
+async function editarJustDesp(catEnc){
+  if(!ehAdmin()) return;
+  const cat=decodeURIComponent(catEnc); const key=_dvJustKey(cat);
+  const atual=(_dvJust[key]&&_dvJust[key].texto)||'';
+  const t=prompt('Justificativa — '+cat+' ('+_dvMlbl(_dvMsel)+' · visão '+_dvView+'):\n(só anotação; não muda nenhum número nem mexe nas contas)', atual);
+  if(t===null) return;
+  const txt=String(t).trim();
+  if(!txt){ delete _dvJust[key]; }
+  else { _dvJust[key]={ texto:txt, em:new Date().toISOString(), por:((_sbSess&&_sbSess.email)||(function(){try{return localStorage.getItem('rk_role')||'admin';}catch(e){return 'admin';}})()) }; }
+  try{ await _skPL('despesasJustificativas', _dvJust); }catch(e){ try{ await saveData('despesasJustificativas', _dvJust); }catch(_){} }
+  renderDespVar();
+}
 async function renderDespVar(){
   const el=document.getElementById('despvar-conteudo'); if(!el) return;
   if(!ehAdmin()){ el.innerHTML='<div class="card">Apenas admin.</div>'; return; }
   if(!_FIN){ el.innerHTML='<div class="card">Carregando…</div>'; return; }
   el.innerHTML='<div class="card">Calculando…</div>';
   let cpRaw=[]; try{ cpRaw=(await gk('contasPagar'))||[]; }catch(e){}
-  const mSel=mesSel||mesAtual();
+  try{ _dvJust=(await gk('despesasJustificativas'))||{}; }catch(e){ _dvJust=_dvJust||{}; }
+  const mSel=mesSel||mesAtual(); _dvMsel=mSel;
   const mPrev=_dvMesAnterior(mSel,1), m2=_dvMesAnterior(mSel,2), m3=_dvMesAnterior(mSel,3);
   const meses=[mSel,mPrev,m2,m3];
   const V=_dvView;
-  const _TRANSF=/transfer|resgate|aplica[çc]/i;
-  const _FORA=new Set(['DED_ESTORNO','FORA_INVEST','FORA_PRODUCAO']);   // estorno/investimento/produção(vira CMV)
+  const _TRANSF=/transfer|resgate|aplica[çc]/i;   // transferências entre contas próprias + aplicações/resgates (não é despesa)
   const catOf=c=>(c.categoria&&String(c.categoria).trim())||(c.descricao&&String(c.descricao).trim())||'(sem)';
   const soma={}; meses.forEach(m=>soma[m]={});
   const linhas={};
   cpRaw.forEach(c=>{
     if(c.cancelado||c.situacao==='Cancelado') return;
-    const M=_compDespesa(c); if(meses.indexOf(M)<0) return;
+    const M=_dvMesCaixa(c); if(meses.indexOf(M)<0) return;   // FLUXO DE CAIXA: mês do pagamento (ou do vencimento se não paga)
     const cat=catOf(c);
-    if(_FORA.has(_dreBalde(cat))) return;
     if(_TRANSF.test(cat)) return;
     const empRaw=(c.empresa||'').trim(); const E=empRaw?_dvEmpLabel(empRaw):'SemEmp';
     if(V==='Rokbox' && E!=='Rokbox') return;
@@ -1097,8 +1138,9 @@ function _dvHTML(mSel,mPrev,rows){
   const tabs=['Rokbox','Rk','Total'].map(v=>'<button class="aba" style="padding:5px 14px;font-size:13px;'+(v===V?'background:linear-gradient(180deg,#1f6feb33,#1f6feb11);color:#fff;border-color:#1f6feb':'')+'" onclick="setDvView(\''+v+'\')">'+v+'</button>').join(' ');
   const arrow=d=> d>0.005?'<span style="color:#e5484d">▲</span>':(d<-0.005?'<span style="color:#30a46c">▼</span>':'');
   const corD=d=> d>0.005?'color:#e5484d':(d<-0.005?'color:#30a46c':'color:var(--muted)');
-  const H='<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px"><b>Despesas: o que aumentou e o que diminuiu</b> '+tabs+' <span style="color:var(--muted);font-size:12px">'+_dvMlbl(mSel)+' × '+_dvMlbl(mPrev)+' · visão '+V+'</span></div>';
-  const nota='<div style="color:var(--muted);font-size:11px;margin:4px 0 12px">Base: Contas a Pagar por competência (igual ao DRE). <span style="color:#e5484d">▲ subiu</span> · <span style="color:#30a46c">▼ caiu</span>. Fora: estornos, investimentos, produção que vira estoque (CMV) e transferências entre contas. '+(V==='Total'?'Inclui contas sem empresa.':'Contas sem empresa aparecem só no Total.')+' Só leitura, não grava nada. Clique numa categoria para ver as contas do mês e do anterior.</div>';
+  const H='<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:4px"><b>Despesas: o que aumentou e o que diminuiu</b> '+tabs+' <span style="color:var(--muted);font-size:12px">'+_dvMlbl(mSel)+' × '+_dvMlbl(mPrev)+' · visão '+V+'</span></div>'
+    +'<div style="font-size:12px;font-weight:700;color:#bfe6cc;margin-bottom:8px">Base: fluxo de caixa (mês do pagamento)</div>';
+  const nota='<div style="color:var(--muted);font-size:11px;margin:4px 0 12px">Cada conta entra no mês em que foi <b>paga</b> (se não paga, no mês do vencimento). Entram todas as saídas reais (produção/CMV, empréstimos, estornos); fora só transferências entre contas próprias e aplicações/resgates. Cancelada não entra. <span style="color:#e5484d">▲ subiu</span> · <span style="color:#30a46c">▼ caiu</span>. '+(V==='Total'?'Inclui contas sem empresa.':'Contas sem empresa aparecem só no Total.')+' ↳ a pista automática mostra as 2–3 maiores causas da variação (conta nova, que saiu, ou que mudou de valor); 📝 é a sua justificativa manual (só anotação, por mês/visão). Clique numa categoria para ver as contas do mês e do anterior. O DRE continua por competência (não muda).</div>';
   if(!rows.length) return H+nota+'<div class="card">Sem despesas nesse mês.</div>';
   const fmtPct=r=> r.nova?'<span style="color:#e5484d;font-weight:700">nova</span>':(r.pct==null?'—':((r.pct>0?'+':'')+r.pct.toFixed(0)+'%'));
   const totA=rows.reduce((s,r)=>s+r.atual,0), totB=rows.reduce((s,r)=>s+r.ant,0); const totD=+(totA-totB).toFixed(2);
@@ -1106,7 +1148,7 @@ function _dvHTML(mSel,mPrev,rows){
   rows.forEach(r=>{
     const enc=encodeURIComponent(r.cat); const aberta=(_dvAberta===r.cat);
     body+='<tr style="cursor:pointer;border-top:1px solid var(--line,#233)" onclick="_dvToggle(\''+enc+'\')">'
-      +'<td style="white-space:nowrap">'+(aberta?'▾ ':'▸ ')+r.cat+(r.nova?' <span style="background:#e5484d;color:#fff;font-size:9px;padding:1px 5px;border-radius:7px">NOVA</span>':'')+'</td>'
+      +'<td style="white-space:nowrap;vertical-align:top">'+(aberta?'▾ ':'▸ ')+'<b>'+r.cat+'</b>'+(r.nova?' <span style="background:#e5484d;color:#fff;font-size:9px;padding:1px 5px;border-radius:7px">NOVA</span>':'')+_dvPista(r.cat)+_dvJustHTML(r.cat)+'</td>'
       +'<td class="v">'+brl(r.atual)+'</td>'
       +'<td class="v" style="color:var(--muted)">'+brl(r.ant)+'</td>'
       +'<td class="v" style="'+corD(r.delta)+'">'+arrow(r.delta)+' '+brl(Math.abs(r.delta))+'</td>'
@@ -1122,7 +1164,13 @@ function _dvHTML(mSel,mPrev,rows){
 function _dvDetalheHTML(cat,mSel,mPrev){
   const d=(_dvCache&&_dvCache.linhas&&_dvCache.linhas[cat])||{mSel:[],prev:[]};
   const lista=(arr,titulo)=>{ const soma=arr.reduce((s,x)=>s+x.valor,0); const ls=arr.slice().sort((a,b)=>b.valor-a.valor).map(x=>'<tr><td style="padding:1px 8px">'+x.forn+'</td><td class="v" style="padding:1px 8px">'+brl(x.valor)+'</td><td class="v" style="padding:1px 8px;color:var(--muted)">'+x.venc+'</td></tr>').join('')||'<tr><td colspan="3" style="padding:1px 8px;color:var(--muted)">(sem contas)</td></tr>'; return '<div style="flex:1;min-width:250px"><div style="font-weight:700;margin-bottom:3px">'+titulo+' <span style="color:var(--muted);font-weight:400">'+brl(soma)+'</span></div><table style="width:100%;font-size:11px;border-collapse:collapse"><thead><tr style="color:var(--muted)"><th style="text-align:left;padding:1px 8px">Fornecedor</th><th class="v" style="padding:1px 8px">Valor</th><th class="v" style="padding:1px 8px">Vencimento</th></tr></thead><tbody>'+ls+'</tbody></table></div>'; };
-  return '<tr><td colspan="7" style="background:var(--bg2,#0d1117);padding:8px 10px"><div style="display:flex;gap:24px;flex-wrap:wrap">'+lista(d.mSel,_dvMlbl(mSel))+lista(d.prev,_dvMlbl(mPrev))+'</div></td></tr>';
+  const j=_dvJust[_dvJustKey(cat)]; const enc=encodeURIComponent(cat);
+  const quando=(j&&j.em)?String(j.em).slice(0,10).split('-').reverse().join('/'):'';
+  const justBox='<div style="width:100%;margin-bottom:8px;padding:7px 10px;border:1px dashed var(--line);border-radius:8px">'
+    +'<b style="font-size:11px">📝 Justificativa</b> <span onclick="editarJustDesp(\''+enc+'\')" title="Escrever/editar (só anotação)" style="cursor:pointer;color:#1f6feb;font-size:11px;margin-left:6px">'+(j&&j.texto?'✎ editar':'escrever')+'</span>'
+    +(j&&j.texto?'<div style="font-size:12px;margin-top:3px;color:#bfe6cc;font-style:italic;white-space:pre-wrap">'+_dvEsc(j.texto)+'</div><div style="color:var(--muted);font-size:10px;margin-top:2px">'+_dvEsc(j.por||'')+(quando?' · '+quando:'')+'</div>':'<div style="color:var(--muted);font-size:11px;margin-top:3px">(sem justificativa neste mês/visão)</div>')
+    +'</div>';
+  return '<tr><td colspan="7" style="background:var(--bg2,#0d1117);padding:8px 10px"><div style="display:flex;gap:24px;flex-wrap:wrap">'+justBox+lista(d.mSel,_dvMlbl(mSel))+lista(d.prev,_dvMlbl(mPrev))+'</div></td></tr>';
 }
 function setAba(t){ if(!ehAdmin() && !ABAS_DIRETOR.includes(t)) t='fluxo'; mesSel=mesSel; document.querySelectorAll('.aba').forEach(b=>b.classList.toggle('on',b.dataset.t===t)); document.getElementById('aba-fluxo').style.display=(t==='fluxo')?'':'none'; document.getElementById('aba-balancete').style.display=(t==='balancete')?'':'none'; document.getElementById('aba-fechamento').style.display=(t==='fechamento')?'':'none'; document.getElementById('aba-margem').style.display=(t==='margem')?'':'none'; document.getElementById('aba-recebimentos').style.display=(t==='recebimentos')?'':'none'; document.getElementById('aba-nf').style.display=(t==='nf')?'':'none'; document.getElementById('aba-margempl').style.display=(t==='margempl')?'':'none'; document.getElementById('aba-dre').style.display=(t==='dre')?'':'none'; document.getElementById('aba-despvar').style.display=(t==='despvar')?'':'none'; document.getElementById('aba-acessos').style.display=(t==='acessos')?'':'none'; document.getElementById('aba-historico').style.display=(t==='historico')?'':'none'; document.getElementById('aba-conferencia').style.display=(t==='conferencia')?'':'none'; if(t==='balancete') renderBalancete(); if(t==='fechamento') renderFechamento(); if(t==='margem') renderMargem(); if(t==='recebimentos') renderRecebimentos(); if(t==='nf') renderNF(); if(t==='margempl') renderMargemPL(); if(t==='dre') renderDRE(); if(t==='despvar') renderDespVar(); if(t==='acessos') renderAcessos(); if(t==='historico') renderHistorico(); if(t==='conferencia') renderConferencia(); }
 
@@ -2772,7 +2820,7 @@ async function renderMargemPL() {
 }
 
 // Auto-atualização: recarrega sozinho quando sai versão nova (mata o cache do navegador)
-const BUILD='2026-12-28.1';
+const BUILD='2026-12-28.2';
 try{ const _sb=document.getElementById('selo-build'); if(_sb) _sb.textContent='BUILD '+BUILD; }catch(e){} // selo visível da versão no rodapé
 let _verChk=false;
 function _gateVisivel(){ const g=document.getElementById('gate'); return !!(g && getComputedStyle(g).display!=='none'); }
