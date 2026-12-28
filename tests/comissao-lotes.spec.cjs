@@ -174,3 +174,107 @@ test('ciclo completo: fecha lote 1, fecha lote 2 (sem repetir), Folha recebe, re
   expect(r.reabriuTudo).toBe(0);
   expect(r.folhaFinal).toBeCloseTo(0, 2);
 });
+
+// Destino CONTAS A PAGAR (Braavo site, opção A): fechar gera conta no CP pro fornecedor, NÃO toca na Folha;
+// reabrir remove a conta. Exercita o caminho real mapeando um vendedor com pedidos reais no COMISSAO_FORNECEDOR_CP.
+test('Braavo (destino CP): fechar lote gera conta no Contas a Pagar (não na Folha) e reabrir remove', async ({ page }) => {
+  await abrir(page);
+  const r = await page.evaluate(() => {
+    const _p = window.prompt, _c = window.confirm, _a = window.alert;
+    const dfMes = dateFilter.mes.slice(), dfAno = dateFilter.ano.slice(), dfDia = (dateFilter.dia || []).slice();
+    const confSnap = JSON.stringify(comConferido);
+    const fechSnap = JSON.stringify(comissaoFechada);
+    const folhaSnap = JSON.stringify(folhaRH);
+    const cpSnap = JSON.stringify(contasPagar);
+    const mapKeys = Object.keys(COMISSAO_FORNECEDOR_CP);
+    let Vmap = null;
+    try {
+      window.confirm = () => true; window.alert = () => {};
+      window.prompt = (msg, def) => def;   // _pedirVencimentoCP: aceita o vencimento padrão (dia 10 mês seguinte)
+
+      // acha (vendedor, mês aberto) com >=2 pedidos aplicáveis e comissão > 0
+      const meses = [...new Set(pedidos.map(p => { const d = p.data instanceof Date ? p.data : (p.data ? new Date(p.data) : null); return d && !isNaN(d) ? (d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0')) : null; }).filter(Boolean))].filter(mk => !(mesesFechados || []).includes(mk));
+      let V = null, mesRH = null, pedsV = null;
+      for (const mk of ['2026-12', ...meses]) {
+        if (!mk || (mesesFechados || []).includes(mk)) continue;
+        dateFilter.ano = [mk.split('-')[0]]; dateFilter.mes = [mk.split('-')[1]]; dateFilter.dia = [];
+        for (const v of _vendedoresComissao()) {
+          if (comissaoExcecoes.includes(v) || v === 'Sem vendedor') continue;
+          const ids = pedidos.filter(p => {
+            if (SITUACOES_NAO_APLICAVEL.includes((p.situacao || '').toLowerCase())) return false;
+            const op = (getClassificacao(p).operacao || '').toLowerCase(); if (op !== 'venda' && op !== 'troca') return false;
+            if (!passaData(p.data)) return false;
+            return vendDoPedido(p) === v;
+          }).map(p => p.id);
+          if (ids.length >= 2) {
+            const t = comissaoTotalVendedor(v);
+            if (t.totalAll > 0.01) { V = v; mesRH = mk; pedsV = ids; break; }
+          }
+        }
+        if (V) break;
+      }
+      if (!V) return { skip: 'sem cenário (vendedor com 2+ pedidos aplicáveis e comissão>0 num mês aberto)' };
+
+      Vmap = V;
+      COMISSAO_FORNECEDOR_CP[V] = 'Braavo Tecnologia P C Ltda';   // trata esse vendedor como destino CP (como o Braavo)
+
+      const per = comPeriodoInfo();
+      const key = V + '§' + per.key;
+      const loteIds = pedsV.slice(0, 2).map(String);
+      delete comissaoFechada[key];
+      pedsV.forEach(id => delete comConferido[id]);
+      loteIds.forEach(id => { comConferido[id] = true; });
+      const folhaAntes = JSON.stringify(folhaRH);
+      const nContasAntes = contasPagar.length;
+
+      // ── FECHAR → Contas a Pagar ──
+      fecharComissaoVendedor(V);
+      const cpKey = key + '#1';
+      const conta = contasPagar.find(c => c._comissaoCpKey === cpKey);
+      const lotes = _comLotes(key);
+      const lote = lotes[lotes.length - 1];
+      const folhaMexeu = JSON.stringify(folhaRH) !== folhaAntes;
+      const obsTemPedidos = conta ? loteIds.every(id => (conta.observacao || '').includes('#' + id)) : false;
+
+      // ── REABRIR → remove a conta ──
+      reabrirComissaoVendedor(V);
+      const contaDepois = contasPagar.find(c => c._comissaoCpKey === cpKey);
+      const lotesDepois = _comLotes(key).length;
+
+      return {
+        achouConta: !!conta,
+        fornecedor: conta && conta.fornecedor,
+        categoria: conta && conta.categoria,
+        valorConta: conta && +(+conta.valor).toFixed(2),
+        loteTotal: lote && +(+lote.total).toFixed(2),
+        loteDestino: lote && lote._destino,
+        temVenc: !!(conta && conta.vencimento),
+        obsTemPedidos,
+        folhaNaoMexeu: !folhaMexeu,
+        contasCriou1: contasPagar.length - nContasAntes, // deve ter voltado a 0 após reabrir
+        contaRemovida: !contaDepois,
+        lotesDepois,
+      };
+    } finally {
+      window.prompt = _p; window.confirm = _c; window.alert = _a;
+      dateFilter.mes = dfMes; dateFilter.ano = dfAno; dateFilter.dia = dfDia;
+      comConferido = JSON.parse(confSnap);
+      comissaoFechada = JSON.parse(fechSnap);
+      folhaRH = JSON.parse(folhaSnap);
+      contasPagar.length = 0; JSON.parse(cpSnap).forEach(c => contasPagar.push(c));
+      if (Vmap && !mapKeys.includes(Vmap)) delete COMISSAO_FORNECEDOR_CP[Vmap];
+    }
+  });
+
+  if (r.skip) { test.skip(true, r.skip); return; }
+  expect(r.achouConta).toBe(true);
+  expect(r.fornecedor).toBe('Braavo Tecnologia P C Ltda');
+  expect(r.categoria).toBe('COMISSÃO');
+  expect(r.valorConta).toBeCloseTo(r.loteTotal, 2);   // conta = total do lote
+  expect(r.loteDestino).toBe('cp');
+  expect(r.temVenc).toBe(true);
+  expect(r.obsTemPedidos).toBe(true);                 // pedidos do lote na descrição/observação
+  expect(r.folhaNaoMexeu).toBe(true);                 // NÃO foi pra Folha
+  expect(r.contaRemovida).toBe(true);                 // reabrir removeu a conta do CP
+  expect(r.lotesDepois).toBe(0);                      // lote reaberto
+});

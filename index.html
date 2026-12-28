@@ -587,7 +587,7 @@ async function _sbToken() {
 const EMPRESA_ID = 'rokbox_financeiro';
 
 // Versão visível no topo (ajuda a confirmar se o navegador pegou a última publicação)
-const APP_VERSION = 'v860/10-913';
+const APP_VERSION = 'v861/10-914';
 
 // ── AVISO DE VERSÃO NOVA + trava de salvar em ABA VELHA ───────────────────────────────────────
 // Se o site publicado estiver com versão MAIS NOVA que esta aba, mostra uma faixa "clique p/ atualizar"
@@ -4919,6 +4919,22 @@ function _pedirMesFolha(mesPadrao, titulo) {
   }
   return m;
 }
+// Vendedores cuja comissão NÃO vai pra Folha, e sim pro Contas a Pagar de um FORNECEDOR (ex.: o site).
+// Braavo (loja do site): os 2% viram conta pro fornecedor Braavo Tecnologia P C Ltda, categoria COMISSÃO.
+const COMISSAO_FORNECEDOR_CP = { 'Braavo': 'Braavo Tecnologia P C Ltda' };
+// Pede o VENCIMENTO da conta do Contas a Pagar (lote → fornecedor). Padrão = dia 10 do mês seguinte à
+// comissão. Aceita AAAA-MM-DD ou DD/MM/AAAA. Retorna {iso:'AAAA-MM-DD', date:Date} ou null.
+function _pedirVencimentoCP(vencPadraoIso, titulo) {
+  const resp = prompt((titulo || 'Vencimento da conta no Contas a Pagar') + '\n\nData (AAAA-MM-DD ou DD/MM/AAAA) — padrão é dia 10 do mês seguinte:', vencPadraoIso || '');
+  if (resp == null) return null;
+  let s = String(resp).trim();
+  const br = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(s); if (br) s = br[3] + '-' + br[2].padStart(2, '0') + '-' + br[1].padStart(2, '0');
+  const mo = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(s);
+  if (!mo) { alert('Data inválida. Use AAAA-MM-DD (ex.: 2027-01-10) ou DD/MM/AAAA (ex.: 10/01/2027).'); return null; }
+  const y = +mo[1], m = +mo[2], d = +mo[3];
+  const iso = y + '-' + String(m).padStart(2, '0') + '-' + String(d).padStart(2, '0');
+  return { iso, date: new Date(y, m - 1, d, 12, 0, 0) };
+}
 // ── COMISSÃO POR CUPOM (indicação) ──────────────────────────────────────────────────────
 // Pedido do site (Braavo) que usou cupom de uma vendedora: o VENDEDOR do pedido continua o site,
 // e a vendedora da indicação ganha % (padrão 3%, configurável) sobre a base do pedido — SEPARADO e
@@ -4995,6 +5011,30 @@ function fecharComissaoVendedor(vend) {
   if (prox.jaFechados && Math.abs(prox.diffAnteriores) >= 0.01) {
     alert('ℹ A faixa de hoje daria ' + (prox.diffAnteriores >= 0 ? '+' : '') + fmtVal(prox.diffAnteriores) + ' nos pedidos dos lotes ANTERIORES de ' + vend + '.\n\nEu NÃO recalculo o que já foi pago — isso é só pra você decidir se ajusta na mão. O LOTE ' + prox.lote + ' usa a faixa atual só nos pedidos dele.');
   }
+  // DESTINO CONTAS A PAGAR (ex.: Braavo site): a comissão NÃO vai pra Folha, vira conta de um FORNECEDOR.
+  const fornecedorCP = COMISSAO_FORNECEDOR_CP[vend];
+  if (fornecedorCP) {
+    const vencPadrao = _mesSeguinte(mesRH) + '-10';   // padrão = dia 10 do mês seguinte à comissão
+    const venc = _pedirVencimentoCP(vencPadrao, 'LOTE ' + prox.lote + ' de ' + vend + ' (' + fmtVal(prox.total) + ') → vencimento no Contas a Pagar:');
+    if (!venc) return;
+    const cpKey = key + '#' + prox.lote;
+    const descPeds = prox.ids.map(id => '#' + id).join(', ');
+    contasPagar.push({
+      numero: '', rateio: [], dataPag: null, situacao: 'Em Aberto', pago: false,
+      _comissaoCpKey: cpKey, fornecedor: fornecedorCP, empresa: '', categoria: 'COMISSÃO', competencia: mesRH,
+      descricao: 'Comissão site ' + _mesCurtoComissao(mesRH) + ' - lote ' + prox.lote,
+      observacao: 'Comissão 2% do site (' + vend + ') — pedidos: ' + descPeds,
+      vencimento: venc.date, valor: prox.total
+    });
+    const lotesCp = _comLotes(key).slice();
+    lotesCp.push({ lote: prox.lote, total: prox.total, qtd: prox.qtd, pedidos: prox.ids, periodo: per.label, data: new Date().toISOString(), _destino: 'cp', _cpKey: cpKey, _fornecedor: fornecedorCP, _venc: venc.iso, desc: 'Comissão site ' + _mesCurtoComissao(mesRH) + ' - lote ' + prox.lote });
+    comissaoFechada[key] = { lotes: lotesCp };
+    saveData('contasPagar', contasPagar);
+    saveData('comissaoFechada', comissaoFechada);
+    renderComissao();
+    alert('✅ LOTE ' + prox.lote + ' de ' + vend + ' (' + fmtVal(prox.total) + ', ' + prox.qtd + ' pedido(s)) lançado no CONTAS A PAGAR.\nFornecedor: ' + fornecedorCP + ' · categoria COMISSÃO · vencimento ' + venc.iso.split('-').reverse().join('/') + '.\nPedidos: ' + descPeds + '.');
+    return;
+  }
   const fid = _pedirFuncRH('LOTE ' + prox.lote + ' de ' + vend + ' (' + fmtVal(prox.total) + ', ' + prox.qtd + ' pedido(s)) → FOLHA de qual funcionário?', vend);
   if (!fid) return;
   const folhaMes = _pedirMesFolha(mesRH, 'LOTE ' + prox.lote + ' de ' + vend + ' (' + fmtVal(prox.total) + ') — mês da FOLHA:');
@@ -5023,8 +5063,16 @@ function reabrirComissaoVendedor(vend) {
   if (!lotes.length) { alert('A comissão de ' + vend + ' não está fechada nesse período.'); return; }
   const ult = lotes[lotes.length - 1];                 // SÓ o ÚLTIMO lote
   const nLote = ult.lote != null ? ult.lote : lotes.length;
+  // Destino CONTAS A PAGAR (ex.: Braavo site): remove a conta do fornecedor (avisa se já estiver paga).
+  if (ult._destino === 'cp') {
+    const idx = contasPagar.findIndex(c => c._comissaoCpKey === ult._cpKey);
+    const conta = idx >= 0 ? contasPagar[idx] : null;
+    if (conta && conta.pago) { if (!confirm('⚠ A conta do Contas a Pagar (' + (ult._fornecedor || 'fornecedor') + ', ' + fmtVal(ult.total) + ') JÁ está marcada como PAGA. Reabrir o lote vai REMOVER essa conta mesmo assim?')) return; }
+    else if (!confirm('Reabrir SÓ o ÚLTIMO lote (Lote ' + nLote + ', ' + fmtVal(ult.total) + ') de ' + vend + ' e remover a conta do Contas a Pagar (' + (ult._fornecedor || 'fornecedor') + ')?' + (lotes.length > 1 ? '\n\n(Os ' + (lotes.length - 1) + ' lote(s) anterior(es) continuam fechados.)' : ''))) return;
+    if (idx >= 0) { contasPagar.splice(idx, 1); saveData('contasPagar', contasPagar); }
+  }
   // Modelo NOVO (folha): subtrai só este lote da Folha onde ele foi lançado (preserva o resto).
-  if (ult._folhaFid && ult._folhaMes) {
+  else if (ult._folhaFid && ult._folhaMes) {
     if ((typeof mesesFechados !== 'undefined' ? mesesFechados : []).includes(ult._folhaMes)) { alert('⛔ O lote ' + nLote + ' foi lançado na Folha de ' + ult._folhaMes.split('-').reverse().join('/') + ', que está num mês FECHADO. Reabra o mês antes de mexer.'); return; }
     if (!confirm('Reabrir SÓ o ÚLTIMO lote (Lote ' + nLote + (ult._cupom ? ', cupom' : '') + ', ' + fmtVal(ult.total) + ') de ' + vend + ' e tirar da Folha ' + ult._folhaMes.split('-').reverse().join('/') + '?' + (lotes.length > 1 ? '\n\n(Os ' + (lotes.length - 1) + ' lote(s) anterior(es) continuam fechados.)' : ''))) return;
     try { const _r = _fRow(ult._folhaMes, ult._folhaFid);
@@ -5119,14 +5167,16 @@ function _quadroFecharComissaoHTML() {
       const lotes = _comLotes(key); const totFech = _totalLotes(key);
       const prox = _comissaoProxLote(x.v, key, x);               // próximo lote (pedidos ✓ fora de lote)
       const temNovo = prox.qtd > 0 && prox.total > 0.005;
-      const lotesHTML = lotes.length ? lotes.map(l => `<div style="font-size:11px;color:var(--muted);margin-bottom:2px"><span class="badge" style="background:var(--green);color:#fff;font-size:9px">Lote ${l.lote}</span> ${fmtVal(l.total)} · ${l.qtd || 0} ped · Folha ${l._folhaMes ? l._folhaMes.split('-').reverse().join('/') : '—'}</div>`).join('') : '<span style="font-size:11px;color:var(--muted)">em aberto</span>';
+      const _destLbl = l => l._destino === 'cp' ? ('C.Pagar ' + (l._fornecedor || '') + (l._venc ? ' · venc ' + l._venc.split('-').reverse().join('/') : '')) : ('Folha ' + (l._folhaMes ? l._folhaMes.split('-').reverse().join('/') : '—'));
+      const lotesHTML = lotes.length ? lotes.map(l => `<div style="font-size:11px;color:var(--muted);margin-bottom:2px"><span class="badge" style="background:var(--green);color:#fff;font-size:9px">Lote ${l.lote}</span> ${fmtVal(l.total)} · ${l.qtd || 0} ped · ${_destLbl(l)}</div>`).join('') : '<span style="font-size:11px;color:var(--muted)">em aberto</span>';
+      const ehCP = !!COMISSAO_FORNECEDOR_CP[x.v];                 // Braavo etc.: fecha no Contas a Pagar, não na Folha
       const diffHTML = (lotes.length && temNovo && Math.abs(prox.diffAnteriores) >= 0.01) ? `<div style="font-size:10px;color:var(--amber)" title="A faixa de hoje mudaria isso nos pedidos dos lotes anteriores; eu só mostro, não recalculo o pago">ℹ faixa de hoje: ${prox.diffAnteriores >= 0 ? '+' : ''}${fmtVal(prox.diffAnteriores)} nos lotes anteriores</div>` : '';
       return `<tr>
       <td><strong>${x.v}</strong></td>
       <td style="text-align:right;font-weight:700;color:var(--green)">${fmtVal(totFech)}${temNovo ? `<div style="font-size:10px;font-weight:400;color:var(--accent)">+ ${fmtVal(prox.total)} a fechar</div>` : ''}</td>
       <td style="text-align:right;color:var(--muted)">${x.qtdConf} de ${x.qtdAll} conferidos${x.semConf > 0 ? `<br><span style="font-size:10px;color:var(--amber)" title="Ficam de fora até você marcar o ✓">${x.semConf} sem ✓ · ${fmtVal(x.comissaoSemConf)} de fora</span>` : ''}</td>
       <td>${lotesHTML}${diffHTML}</td>
-      <td style="text-align:right;white-space:nowrap">${temNovo ? `<button class="btn primary sm" onclick="fecharComissaoVendedor('${vjs}')" title="Fecha os pedidos ✓ que ainda não estão em lote e lança na Folha que você escolher">✔ Fechar lote ${prox.lote} → Folha</button>` : ''}${lotes.length ? ` <button class="btn ghost sm" style="color:var(--amber)" onclick="reabrirComissaoVendedor('${vjs}')" title="Reabre SÓ o último lote e tira da Folha onde ele foi lançado">↩ Reabrir último</button>` : ''}</td>
+      <td style="text-align:right;white-space:nowrap">${temNovo ? `<button class="btn primary sm" onclick="fecharComissaoVendedor('${vjs}')" title="${ehCP ? 'Fecha os pedidos ✓ do site e gera uma conta no Contas a Pagar do fornecedor' : 'Fecha os pedidos ✓ que ainda não estão em lote e lança na Folha que você escolher'}">✔ Fechar lote ${prox.lote} → ${ehCP ? 'Contas a Pagar' : 'Folha'}</button>` : ''}${lotes.length ? ` <button class="btn ghost sm" style="color:var(--amber)" onclick="reabrirComissaoVendedor('${vjs}')" title="Reabre SÓ o último lote${ehCP ? ' e remove a conta do Contas a Pagar' : ' e tira da Folha onde ele foi lançado'}">↩ Reabrir último</button>` : ''}</td>
     </tr>`; }).join('') + `</tbody></table></div>`;
 }
 function renderComissao() {
@@ -5393,9 +5443,9 @@ function renderComissao() {
       const tot = +(rel.reduce((s, x) => s + x.total, 0)).toFixed(2);
       const lts = _lotesComissaoPeriodo();
       const totLts = +(lts.reduce((s, l) => s + l.total, 0)).toFixed(2);
-      const lotesTbl = lts.length ? `<div style="font-size:12px;color:var(--muted);margin:14px 0 6px"><strong>Lotes do mês</strong> (cada leva fechada e a Folha onde entrou):</div>
-        <div class="table-wrap" style="max-width:640px"><table><thead><tr><th>Quem</th><th>Tipo</th><th style="text-align:center">Lote</th><th style="text-align:right">Pedidos</th><th style="text-align:right">Valor</th><th>Folha</th></tr></thead><tbody>
-        ${lts.map(l => `<tr><td><strong>${l.nome}</strong></td><td style="color:var(--muted)">${l.tipo}</td><td style="text-align:center">${l.lote}</td><td style="text-align:right;color:var(--muted)">${l.qtd || '—'}</td><td style="text-align:right;font-weight:700;color:var(--green)">${fmtVal(l.total)}</td><td style="color:var(--muted)">${l.folhaMes ? l.folhaMes.split('-').reverse().join('/') : '—'}</td></tr>`).join('')}
+      const lotesTbl = lts.length ? `<div style="font-size:12px;color:var(--muted);margin:14px 0 6px"><strong>Lotes do mês</strong> (cada leva fechada e onde entrou — Folha ou Contas a Pagar):</div>
+        <div class="table-wrap" style="max-width:680px"><table><thead><tr><th>Quem</th><th>Tipo</th><th style="text-align:center">Lote</th><th style="text-align:right">Pedidos</th><th style="text-align:right">Valor</th><th>Destino</th></tr></thead><tbody>
+        ${lts.map(l => `<tr><td><strong>${l.nome}</strong></td><td style="color:var(--muted)">${l.tipo}</td><td style="text-align:center">${l.lote}</td><td style="text-align:right;color:var(--muted)">${l.qtd || '—'}</td><td style="text-align:right;font-weight:700;color:var(--green)">${fmtVal(l.total)}</td><td style="color:var(--muted)">${l.destino || '—'}</td></tr>`).join('')}
         <tr style="border-top:2px solid var(--border);font-weight:700"><td colspan="4">Total do mês</td><td style="text-align:right;color:var(--green)">${fmtVal(totLts)}</td><td></td></tr>
         </tbody></table></div>` : '';
       return `<div style="margin-bottom:6px"><button class="btn primary sm" onclick="exportarRelComissaoFolha()" title="Gera um PDF simples: nome completo, empresa e comissão (junta comissão + cupom + Outros) e os lotes do mês. Abre a janela de impressão pra você salvar como PDF.">📄 Gerar PDF</button></div>
@@ -5416,7 +5466,12 @@ function _lotesComissaoPeriodo() {
     if (k.indexOf('OUTRO§') === 0) { tipo = 'Outros'; nome = k.slice(6, k.length - perKey.length - 1); }
     else if (k.indexOf('CUPOM§') === 0) { tipo = 'Cupom'; nome = k.slice(6, k.length - perKey.length - 1); }
     else nome = k.slice(0, k.length - perKey.length - 1);
-    _comLotes(k).forEach(l => out.push({ nome, tipo, lote: l.lote != null ? l.lote : 1, total: +l.total || 0, qtd: l.qtd || 0, folhaMes: l._folhaMes || '' }));
+    _comLotes(k).forEach(l => {
+      const destino = l._destino === 'cp'
+        ? ('C.Pagar: ' + (l._fornecedor || '') + (l._venc ? ' (venc ' + l._venc.split('-').reverse().join('/') + ')' : ''))
+        : (l._folhaMes ? 'Folha ' + l._folhaMes.split('-').reverse().join('/') : '—');
+      out.push({ nome, tipo, lote: l.lote != null ? l.lote : 1, total: +l.total || 0, qtd: l.qtd || 0, folhaMes: l._folhaMes || '', destino });
+    });
   });
   return out.sort((a, b) => a.nome.localeCompare(b.nome) || (a.lote - b.lote));
 }
@@ -5437,8 +5492,8 @@ function exportarRelComissaoFolha() {
   const lts = _lotesComissaoPeriodo();
   const totLts = +(lts.reduce((s, l) => s + l.total, 0)).toFixed(2);
   const lotesTbl = lts.length ? `<h2 style="font-size:15px;margin:22px 0 6px">Lotes do mês</h2>
-    <table><thead><tr><th>Quem</th><th>Tipo</th><th class="c">Lote</th><th class="r">Pedidos</th><th class="r">Valor</th><th>Folha</th></tr></thead>
-    <tbody>${lts.map(l => `<tr><td>${esc(l.nome)}</td><td>${l.tipo}</td><td class="c">${l.lote}</td><td class="r">${l.qtd || '—'}</td><td class="r">${fmtVal(l.total)}</td><td>${l.folhaMes ? l.folhaMes.split('-').reverse().join('/') : '—'}</td></tr>`).join('')}</tbody>
+    <table><thead><tr><th>Quem</th><th>Tipo</th><th class="c">Lote</th><th class="r">Pedidos</th><th class="r">Valor</th><th>Destino</th></tr></thead>
+    <tbody>${lts.map(l => `<tr><td>${esc(l.nome)}</td><td>${l.tipo}</td><td class="c">${l.lote}</td><td class="r">${l.qtd || '—'}</td><td class="r">${fmtVal(l.total)}</td><td>${esc(l.destino || '—')}</td></tr>`).join('')}</tbody>
     <tfoot><tr><td colspan="4">TOTAL DO MÊS</td><td class="r">${fmtVal(totLts)}</td><td></td></tr></tfoot></table>` : '';
   const html = `<!doctype html><html><head><meta charset="utf-8"><title>Comissão ${mesLbl}</title>
     <style>body{font-family:Arial,Helvetica,sans-serif;margin:32px;color:#222}
