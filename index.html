@@ -7991,6 +7991,14 @@ function toggleCpCol(key) {
   try { localStorage.setItem('cpColsOcultas', JSON.stringify(cpColsOcultas)); } catch (e) {}
   renderPagar();
 }
+// Esconder contas CANCELADAS da LISTA (só exibição; nada muda em dados, totais, exportações ou conciliação).
+// Elas continuam fora das somas, como já era. A escolha fica lembrada no navegador.
+let cpMostrarCanceladas = (() => { try { return localStorage.getItem('cpMostrarCanceladas') === '1'; } catch (e) { return false; } })();
+function toggleCanceladasCP() {
+  cpMostrarCanceladas = !cpMostrarCanceladas;
+  try { localStorage.setItem('cpMostrarCanceladas', cpMostrarCanceladas ? '1' : '0'); } catch (e) {}
+  renderPagar();
+}
 // Muda o status (pago/aberto) de uma conta. Se houver FILTRO de status ligado, atualiza no lugar
 // (sem re-renderizar) pra a linha não SUMIR do filtro no meio da edição.
 function setPagoConta(idx, sel) {
@@ -8815,6 +8823,10 @@ function renderPagar() {
   // Double-check: contas com rateio devem ter Σ rateio = valor da conta.
   const rateioRuim = vis.filter(c => c.rateio && c.rateio.length && Math.abs(c.rateio.reduce((s, r) => s + (r.valor || 0), 0) - (c.valor || 0)) > 0.02);
   const dcRateioOk = rateioRuim.length === 0;
+  // Esconder canceladas: só a LISTA muda (totais acima já ignoram cancelado). N respeita os filtros (vis já filtrado).
+  const _canceladas = vis.filter(c => c.cancelado);
+  const _nCanc = _canceladas.length;
+  const _listaVis = cpMostrarCanceladas ? vis : vis.filter(c => !c.cancelado);
 
   el.innerHTML = `
     ${uploadWrap('pagar', `<label class="upload-card" id="card-pagar" for="file-pagar">
@@ -8957,11 +8969,12 @@ function renderPagar() {
         .cp-tbl .badge{font-size:10px;padding:2px 8px;border-radius:20px;font-weight:700;white-space:nowrap}
         ${cpColsOcultas.map(k=>`.cp-tbl .cpcol-${k}{display:none}`).join('')}
       </style>
+      ${_nCanc > 0 ? `<div style="font-size:11px;color:var(--muted);margin:2px 0 8px">🚫 ${_nCanc} cancelada${_nCanc>1?'s':''} ${cpMostrarCanceladas ? '' : 'oculta'+(_nCanc>1?'s':'')+' '}· <a href="#" onclick="toggleCanceladasCP();return false" style="color:var(--accent);font-weight:600;text-decoration:none">${cpMostrarCanceladas ? 'ocultar canceladas' : 'mostrar'}</a></div>` : ''}
       <div class="table-wrap"><table class="cp-tbl"><thead><tr>
         ${delCheckboxHeader('contasPagar')}
         <th class="cpcol-vencimento">Vencimento</th><th class="cpcol-competencia">Competência</th><th class="cpcol-status">Status</th><th class="cpcol-empresa">Empresa</th><th class="cpcol-banco">Banco</th><th class="cpcol-fornecedor">Fornecedor</th><th class="cpcol-categoria">Categoria</th><th class="cpcol-valor" style="text-align:right">Valor</th><th class="cpcol-rateio">Rateio</th><th class="cpcol-pagamento">Liquidação</th><th class="cpcol-historico">Histórico</th>
       </tr></thead><tbody>
-      ${[...vis].sort((a,b)=>(a.vencimento||0)-(b.vencimento||0)).map(c=>{
+      ${[...(_listaVis)].sort((a,b)=>(a.vencimento||0)-(b.vencimento||0)).map(c=>{
         const realIdx = _cpIdxOf.get(c);
         const conc = chavesConcBanco.has(chaveContaPagar(c)) || c._origemEstorno || c._origemExtrato; // travada: vínculo no banco OU estorno conciliado no recebimento
         const rateioStr = (c.rateio && c.rateio.length)
