@@ -340,6 +340,7 @@ tr:hover td{background:#fafaf8}
         <button class="cfg-item" id="cfg-usuarios" style="display:none" onclick="fecharConfigMenu();openUsuarios()" title="Gerenciar usuários">👥 Usuários</button>
         <button class="cfg-item" id="cfg-conferencia" style="display:none" onclick="fecharConfigMenu();_confModalG()" title="Conferência de segurança: contagens e meses fechados (8h/18h)">🛡 Conferência<span id="cfg-conf-dot"></span></button>
         <button class="cfg-item" id="cfg-armazenamento" style="display:none" onclick="fecharConfigMenu();abrirDiagArmazenamento()" title="Armazenamento do navegador: ver o que ocupa espaço e limpar caches seguros">🧹 Armazenamento</button>
+        <button class="cfg-item" id="cfg-arquivar" style="display:none" onclick="fecharConfigMenu();arquivarFechadosUI()" title="Tira de 'pedidos' os pedidos 100% resolvidos de mês fechado (fora da janela do Bling), deixando o dia a dia mais leve. Simula antes, move um mês por vez, e dá pra reabrir o mês depois. Nada é apagado.">📦 Arquivar fechados</button>
         <label class="cfg-item" style="cursor:pointer" title="Importar um arquivo de backup (.json)">📂 Importar backup<input type="file" accept=".json" style="display:none" onchange="fecharConfigMenu();importarBackup(this.files[0])"></label>
         <button class="cfg-item" onclick="fecharConfigMenu();exportarBackup()" title="Exportar um arquivo de backup">💾 Fazer backup</button>
         <button class="cfg-item" onclick="fecharConfigMenu();abrirAutoBackups()" title="Backups automáticos (1 por dia) — restaurar qualquer dia">🕘 Histórico de backups</button>
@@ -712,13 +713,23 @@ async function sbInit() {
 // Assim, dentro de um mesmo render (dados parados) a conta roda 1x só, sem mudar resultado.
 let _dataVersion = 0;
 function _bumpDataVersion() { _dataVersion++; }
-// Índice pedido-por-id (mata os pedidos.find repetidos).
-let _pedIdxCache = null, _pedIdxVer = -1;
+// ── ARQUIVO (melhoria 1): histórico SÓ LEITURA, nunca gravado ──
+// Pedidos vindos do arquivo de mês fechado, carregados sob demanda pelas telas de histórico (garantirHistorico).
+// NUNCA entram em `pedidos` nem são gravados por saveData('pedidos', ...). Editar um arquivado restaura ANTES (vira vivo).
+let _pedidosHist = [];
+let _histCarregados = {};      // mk -> true (meses de arquivo já trazidos pra _pedidosHist nesta sessão)
+let _histVer = 0;              // sobe quando _pedidosHist muda, pra invalidar o índice
+// Visão unificada pras telas de histórico. NUNCA gravar o resultado disto.
+function pedidosTodos() { return _pedidosHist.length ? pedidos.concat(_pedidosHist) : pedidos; }
+
+// Índice pedido-por-id (mata os pedidos.find repetidos). Olha pedidos ∪ histórico (busca por número acha o arquivado).
+let _pedIdxCache = null, _pedIdxVer = -1, _pedIdxHistVer = -1;
 function pedidoPorId(id) {
-  if (_pedIdxVer !== _dataVersion || !_pedIdxCache) {
+  if (_pedIdxVer !== _dataVersion || _pedIdxHistVer !== _histVer || !_pedIdxCache) {
     _pedIdxCache = new Map();
     pedidos.forEach(p => _pedIdxCache.set(String(p.id), p));
-    _pedIdxVer = _dataVersion;
+    _pedidosHist.forEach(p => { if (!_pedIdxCache.has(String(p.id))) _pedIdxCache.set(String(p.id), p); });
+    _pedIdxVer = _dataVersion; _pedIdxHistVer = _histVer;
   }
   return _pedIdxCache.get(String(id));
 }
@@ -1998,6 +2009,8 @@ function applyPermissions() {
   if (confBtn) confBtn.style.display = u.admin ? 'flex' : 'none';
   const armBtn = document.getElementById('cfg-armazenamento');
   if (armBtn) armBtn.style.display = u.admin ? 'flex' : 'none';
+  const arqBtn = document.getElementById('cfg-arquivar');
+  if (arqBtn) arqBtn.style.display = u.admin ? 'flex' : 'none';   // 📦 Arquivar fechados: só admin
   // Se NENHUM item do menu estiver visível para este login, o ⚙ some.
   try {
     const menu = document.getElementById('config-menu'); const bc = document.getElementById('btn-config');
@@ -2452,6 +2465,7 @@ function limparSugeridas() {
 }
 function renderProdutosGestao() {
   const el = document.getElementById('v-produtos'); if (!el) return;
+  const pedidos = pedidosTodos();   // tela de histórico: produtos vendidos incluem os de pedidos arquivados (só leitura)
   const cols = colecoesTodas();
   const custoBase = _custoBaseMap();
   const prodMap = {};
@@ -2522,19 +2536,19 @@ function setView(v) {
   document.getElementById('sub-fin').style.display = v === 'financeiro' ? 'flex' : 'none';
   document.getElementById('conc-pills').style.display = 'none';
   if (v === 'dashboard') _perf('Dashboard', renderDashboard);
-  if (v === 'vendas') _perf('Vendas', renderVendas);
+  if (v === 'vendas') _histThenRender('Vendas', renderVendas);          // histórico: carrega o arquivo antes (telas (b))
   if (v === 'compras') _perf('Compras', renderCompras);
   if (v === 'rh') _perf('RH', renderRH);
   if (v === 'budget') _perf('Budget', renderBudget);
   if (v === 'desenv') _perf('Desenvolvimento', renderDesenv);
-  if (v === 'produtos') _perf('Produtos', renderProdutosGestao);
+  if (v === 'produtos') _histThenRender('Produtos', renderProdutosGestao); // histórico
   if (v === 'financeiro') {
     // Não reabre a Conciliação automaticamente (evita reprocessar). Comportamento original.
     let s = currentSub === 'conc' ? 'contas' : currentSub;
     if (!subAllowed(s)) s = firstAllowedSub();
     if (s) setSub(s);
   }
-  if (v === 'cadastro') _perf('Cadastro', renderCadastro);
+  if (v === 'cadastro') _histThenRender('Cadastro', renderCadastro); // listas de cadastro incluem quem só está em pedido arquivado
 }
 
 // Abas principais do Financeiro (4). 'contas' é um GRUPO com sub-abas internas.
@@ -2559,7 +2573,7 @@ function setSub(s) {
   if (s === 'contas') { setSubR(subReceber || 'contas'); return; }
   const renders = { pagar: renderPagar, extrato: renderExtrato, banco: renderBanco, fluxo: renderFluxo, comissao: renderComissao };
   const v = document.getElementById('v-' + s); if (v) v.style.display = 'block';
-  if (renders[s]) _perf(s, renders[s]);
+  if (renders[s]) { if (s === 'comissao') _histThenRender(s, renderComissao); else _perf(s, renders[s]); } // comissão é histórico
 }
 // Sub-abas internas de Contas a Receber
 function setSubR(r) {
@@ -2571,7 +2585,7 @@ function setSubR(r) {
     const v = document.getElementById('v-' + x); if (v) v.style.display = x === r ? 'block' : 'none';
   });
   const renders = { contas: renderContas, receb: renderRecebimentos, boletos: renderBoletos, cobranca: renderCobranca, devolucao: renderDevolucao, taxas: renderTaxasPP, conc: renderConc, calc: renderCalcParcelamento };
-  if (renders[r]) _perf(r, renders[r]);
+  if (renders[r]) { if (r === 'devolucao') _histThenRender(r, renderDevolucao); else _perf(r, renders[r]); } // devoluções é histórico
   // Aba unificada "Recebimentos e Conciliação": 2 botões no topo alternam entre a LISTA e a CONCILIAÇÃO.
   const tabsEl = document.getElementById('receb-conc-tabs');
   if (r === 'receb') {
@@ -3177,7 +3191,7 @@ function renderVendas() {
     <div id="vendas-table"></div>
   `;
 
-  setupUpload('file-pedidos', 'card-pedidos', 'status-pedidos', ({wb, file, isLast, index}) => {
+  setupUpload('file-pedidos', 'card-pedidos', 'status-pedidos', async ({wb, file, isLast, index}) => {
     // Extrai empresa do nome do arquivo: Venda_Rokbox.xlsx → "Rokbox"
     // Remove sufixos do Windows: (1), (2) etc.
     const fn = (file.name || '').replace(/\.[^.]+$/, '').replace(/\s*\(\d+\)\s*$/, '').trim();
@@ -3239,6 +3253,8 @@ function renderVendas() {
       });
     });
     const newPeds = Object.values(map);
+    // MELHORIA 1: pedido ARQUIVADO que voltou na planilha → traz de volta pra `pedidos` ANTES de criar (nunca duplica).
+    try { for (const np of newPeds) { if ((pedidosArqIndex || {})[String(np.id)] && typeof _restaurarDoArquivo === 'function') await _restaurarDoArquivo(np.id); } } catch (e) { console.warn('arq restaurar (planilha):', e); }
     newPeds.forEach(np => {
       if (lojaFixes[np.id]) np.loja = lojaFixes[np.id];
       if (vendedorFixes[np.id]) np.vendedor = vendedorFixes[np.id];
@@ -3667,7 +3683,7 @@ document.addEventListener('click', e => {
 
 function getFilteredPedidos() {
   const busca = (document.getElementById('busca-vendas') ? document.getElementById('busca-vendas').value : (buscaPersist.vendas || '')).toLowerCase();
-  return pedidos.filter(p => {
+  return pedidosTodos().filter(p => {   // Vendas é tela de histórico: inclui os pedidos arquivados (só leitura)
     // Só venda realizada aparece no Gestão RK. Pipeline (em aberto/em andamento), movimentos (correios/ajuste de estoque) e cancelado ficam só no Painel RK (placar). O registro continua no banco, só some da lista.
     if (SITUACOES_OCULTAS_GESTAO.includes((p.situacao || '').toLowerCase())) return false;
     if (vendasFilters.empresa.length && !vendasFilters.empresa.includes(p.empresa||'')) return false;
@@ -3842,9 +3858,10 @@ function renderPedidosTable() {
   }
 }
 
-function salvarLoja(id) {
+async function salvarLoja(id) {
   const val = document.getElementById('lf-'+id)?.value.trim();
   if (!val) return;
+  if ((pedidosArqIndex || {})[String(id)] && typeof _restaurarDoArquivo === 'function') await _restaurarDoArquivo(id); // editar reabre o arquivado (vira vivo)
   lojaFixes[id] = val;
   saveData('lojaFixes', lojaFixes);
   const p = pedidos.find(p => p.id === id);
@@ -3861,9 +3878,10 @@ function editarLoja(id, btn) {
     <button class="btn ghost sm" onclick="renderPedidosTable()">✕</button>`;
   document.getElementById('le-'+id)?.focus();
 }
-function salvarLojaInline(id) {
+async function salvarLojaInline(id) {
   const val = document.getElementById('le-'+id)?.value.trim();
   if (!val) return;
+  if ((pedidosArqIndex || {})[String(id)] && typeof _restaurarDoArquivo === 'function') await _restaurarDoArquivo(id); // editar reabre o arquivado
   lojaFixes[id] = val;
   saveData('lojaFixes', lojaFixes);
   const p = pedidos.find(p=>p.id===String(id));
@@ -3881,7 +3899,8 @@ function _lojaFinalSync(num, lB) {
   return null;                                 // vazio / não-mapeado → trata fora
 }
 // Botão "voltar a usar a loja do Bling": apaga o lojaFixes do pedido e volta à loja que o Bling reportou.
-function desfazerLojaFix(id) {
+async function desfazerLojaFix(id) {
+  if ((pedidosArqIndex || {})[String(id)] && typeof _restaurarDoArquivo === 'function') await _restaurarDoArquivo(id); // editar reabre o arquivado
   const p = pedidos.find(p => String(p.id) === String(id)); if (!p) return;
   const bling = (p._lojaBling != null ? p._lojaBling : '');
   if (!confirm('Voltar a usar a loja do Bling no pedido #' + id + '?' + (bling ? ('\n\nVai usar: ' + bling) : '\n\n(O Bling não informou loja; vai ficar sem loja até o próximo sync.)'))) return;
@@ -3903,9 +3922,10 @@ function editarVendedor(id, btn) {
     <button class="btn ghost sm" onclick="renderPedidosTable()">✕</button>`;
   document.getElementById('ve-' + id)?.focus();
 }
-function salvarVendedorInline(id) {
+async function salvarVendedorInline(id) {
   const val = (document.getElementById('ve-' + id)?.value || '').trim();
   if (!val) return;
+  if ((pedidosArqIndex || {})[String(id)] && typeof _restaurarDoArquivo === 'function') await _restaurarDoArquivo(id); // editar reabre o arquivado
   vendedorFixes[id] = val;
   saveData('vendedorFixes', vendedorFixes);
   const p = pedidos.find(p => String(p.id) === String(id));
@@ -3991,6 +4011,7 @@ function renderContas() {
 }
 
 function _renderContasImpl(el) {
+  const pedidos = pedidosTodos(); // inclui arquivados quando o histórico está carregado (CR monta todos os meses no sync)
   setDateFilterRender(renderContas);
   _faltaCache = {}; // zera o cache de falta/quitado por render
   if (!pedidos.length) {
@@ -5152,7 +5173,7 @@ function ehBoletoPed(p) {
 // Lista de vendedores da Comissão (nomes dos pedidos + overrides). Usada pelo renderComissao E pelo
 // quadro; precisa ser função de módulo p/ _quadroFecharComissaoHTML enxergar (não pode ser const local).
 function _vendedoresComissao() {
-  return [...new Set([...pedidos.map(p => p.vendedor || 'Sem vendedor'), ...Object.values(vendedorOverride)])].filter(Boolean).sort();
+  return [...new Set([...pedidosTodos().map(p => p.vendedor || 'Sem vendedor'), ...Object.values(vendedorOverride)])].filter(Boolean).sort();
 }
 // HTML do quadro "Fechar comissão por vendedor". Separado p/ re-renderizar SÓ esse bloco quando
 // marca/desmarca um ✓ (toggleComConferido), sem redesenhar a tela toda (preserva rolagem e foco).
@@ -5180,6 +5201,7 @@ function _quadroFecharComissaoHTML() {
     </tr>`; }).join('') + `</tbody></table></div>`;
 }
 function renderComissao() {
+  const pedidos = pedidosTodos();   // tela de histórico: inclui arquivados (só leitura; nunca gravo aqui)
   setDateFilterRender(renderComissao);
   const el = document.getElementById('v-comissao');
   if (!el) return;
@@ -5515,6 +5537,7 @@ function exportarRelComissaoFolha() {
 }
 // Exporta a comissão (vendedores por pedido + outros) para .xlsx, p/ conferência.
 function exportarComissao() {
+  const pedidos = pedidosTodos();   // export de histórico: inclui arquivados (só leitura)
   const el = document.getElementById('v-comissao');
   const fVend = el?.querySelector('#com-vend')?.value || '';
   const devolPorPed = devolPorPedidoMap().porPed;
@@ -6371,6 +6394,7 @@ function pagamentosDaLinha(l) {
 // Monta as linhas (AOA, com cabeçalho) do Contas a Receber. semFiltro=true ignora o filtro de data da tela
 // (traz TODOS os meses) — usado pra sincronizar o Power BI. Mesma lógica da exportação → mesmos números.
 function _crRowsAOA(semFiltro) {
+  const pedidos = pedidosTodos(); // inclui arquivados quando o histórico está carregado (CR de mês fechado completo)
   const _dfOn = semFiltro ? false : dfAtivo(); const _porLiq = _linhasCRDataPor === 'liquidacao'; // filtra por PAGAMENTO respeitando o tipo
   const headers = ['Liquidação','Data de vencimento','Número','Nome','Situação','Competência','Valor','Acréscimo','Juros','Desconto','Recebido','Taxa aliquota','Taxa fixa','Descrição','Observações','Categoria','Mês_Despesa','Mês_Liquidado','Valor','Data FCX','Empresa'];
   const _ma = d => { const dt = d instanceof Date ? d : (d ? new Date(d) : null); return dt && !isNaN(dt) ? String(dt.getMonth() + 1).padStart(2, '0') + '/' + dt.getFullYear() : ''; };
@@ -6829,6 +6853,10 @@ async function _saveFlatSeMudou(key, data, hashes, hashSrc) {
 }
 async function _syncPowerBI() {
   _invalidarAloc();
+  // O Power BI monta TODOS os meses (CR/CP de mês fechado = foto + linhas ao vivo dos pedidos fora da foto).
+  // Por isso o sync PRECISA do histórico arquivado: traz os arquivos e lê pedidosTodos() (no robô também).
+  try { if (typeof garantirHistorico === 'function') await garantirHistorico(); } catch (e) {}
+  const pedidos = pedidosTodos();
   const _fhash = (await loadData('flatHashes')) || {}; // hashes dos flat* já gravados (vazio = grava todos)
   let _flatMudou = false;                              // só regrava 'flatHashes' no fim se algum flat mudou
   const dISO = v => { const d = v instanceof Date ? v : (v ? new Date(v) : null); return (d && !isNaN(d)) ? (d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0')) : null; };
@@ -10141,6 +10169,7 @@ function getBoletosPorPedido() {
 }
 function _getBoletosPorPedidoCalc() {
   if (!formaPagamento.length && !Object.keys(formaOverrideMap).length) return [];
+  const pedidos = pedidosTodos(); // inclui arquivados quando o histórico está carregado (boletos de pedido arquivado)
   const byPedido = {};
   // Pra emitir o boleto pelo LÍQUIDO: crédito de devolução + pagamentos de OUTRAS formas por pedido.
   // (Calculado DIRETO aqui, sem chamar getRecebimentosDoPedido — que chama getBoletosPorPedido e causaria recursão.)
@@ -11960,6 +11989,7 @@ function valorDevolucaoParaPedido(d, pedId) {
 // Mapa {pedidoId: devoluçãoAbatida} + itens por pedido, já com o CAP por valor do pedido (regra acima).
 // Fonte única para Comissão, Vendas e Dashboard — todos batem entre si.
 function devolPorPedidoMap() {
+  const pedidos = pedidosTodos(); // inclui arquivados quando o histórico está carregado (devolução de pedido arquivado)
   const rawPorPed = {}, itensPorPed = {};
   // 1) Soma BRUTA por pedido do crédito (divisão simples entre os pedidos do crédito).
   devolucoes.forEach(d => {
@@ -12644,6 +12674,7 @@ function importarPropostaCompra(prop, nomeArq) {
 }
 
 function renderDevolucao() {
+  const pedidos = pedidosTodos();   // histórico: devoluções/créditos podem apontar p/ pedido arquivado (só leitura)
   setDateFilterRender(renderDevolucao);
   const el = document.getElementById('v-devolucao');
   const fQ = (el.querySelector('#dev-q')?.value||'').toLowerCase();
@@ -12775,7 +12806,7 @@ function renderDevolucao() {
     if (el2) el2.textContent = t ? '✓ Última sync: ' + new Date(t).toLocaleString('pt-BR') : 'Nunca sincronizado';
   });
 
-  setupUpload('file-dev','card-dev','status-dev',({wb})=>{
+  setupUpload('file-dev','card-dev','status-dev',async ({wb})=>{
     devolucoes = [];
     wb.SheetNames.forEach(sn => {
       const rows = sheetToRows(wb, sn);
@@ -12798,6 +12829,8 @@ function renderDevolucao() {
         });
       });
     });
+    // Devolução/troca aponta p/ pedido: se algum está ARQUIVADO (cliente devolveu meses depois), traz de volta ANTES (vira vivo).
+    try { const nums = [...new Set(devolucoes.map(d => String(d.pedido || '')).filter(Boolean))]; for (const n of nums) { if ((pedidosArqIndex || {})[n] && typeof _restaurarDoArquivo === 'function') await _restaurarDoArquivo(n); } } catch (e) { }
     saveData('devolucoes', devolucoes);
     devolucoesImportadoEm = new Date().toISOString(); saveData('devolucoesImportadoEm', devolucoesImportadoEm); // carimbo p/ a conferência de fechar vendas
     const _confDev = _conflitosDevolImport(devolucoes); // seu vínculo manual × crédito da planilha
@@ -14274,7 +14307,8 @@ function desfazerSobra(idx) {
 }
 
 // Transforma a SOBRA de um pedido em crédito a favor da cliente (guardado na aba Dev/Troca). Fecha o pedido (sobra aceita).
-function virarCreditoCliente(pedId) {
+async function virarCreditoCliente(pedId) {
+  if ((pedidosArqIndex || {})[String(pedId)] && typeof _restaurarDoArquivo === 'function') await _restaurarDoArquivo(pedId); // registrar crédito reabre o arquivado (vira vivo)
   const ped = pedidos.find(p => String(p.id) === String(pedId));
   if (!ped) return;
   const somaBruto = getRecebimentosDoPedido(ped).reduce((s, x) => s + (x.bruto || 0), 0);
@@ -14294,7 +14328,8 @@ function virarCreditoCliente(pedId) {
   alert(`✓ Crédito de ${fmtVal(sobra)} guardado para ${ped.nome || 'a cliente'}.\n\nVeja/edite em Dev/Troca → 💳 Créditos de cliente.`);
 }
 // Vira a SOBRA da devolução (o que passou do valor do pedido, por causa do teto) em crédito da cliente.
-function virarSobraDevolucao(pedId) {
+async function virarSobraDevolucao(pedId) {
+  if ((pedidosArqIndex || {})[String(pedId)] && typeof _restaurarDoArquivo === 'function') await _restaurarDoArquivo(pedId); // reabre o arquivado (vira vivo)
   const ped = pedidos.find(p => String(p.id) === String(pedId));
   if (!ped) return;
   const m = devolPorPedidoMap();
@@ -16092,13 +16127,223 @@ async function fecharMes(mk) {
     + '\n📊 Balancete congelado: ' + _bal.n + ' linha(s) (com o gross-up dos estornos).'
     + ((aLiqCR.length || aLiqCP.length) ? '\n⏳ ' + (aLiqCR.length + aLiqCP.length) + ' linha(s) "a liquidar" ficaram FORA da foto (entram no mês em que o banco confirmar).' : ''));
 }
-function reabrirMes(mk) {
+async function reabrirMes(mk) {
   if (!currentUser || !currentUser.admin) { alert('Só administrador pode reabrir o mês.'); return; }
   if (!mesesFechados.includes(mk)) return;
   if (!confirm(`Reabrir o mês de ${mesLabel(mk)}? Voltará a permitir alterações e exclusões neste mês.`)) return;
+  // MELHORIA 1: se o mês estava arquivado, traz os pedidos de volta pra `pedidos` ANTES de reabrir (mês aberto não fica arquivado).
+  try { if (_arqMesesArquivados().includes(mk)) await _desarquivarMes(mk); } catch (e) { console.warn('reabrir: desarquivar', e); }
   mesesFechados = mesesFechados.filter(m => m !== mk);
   saveData('mesesFechados', mesesFechados);
   if (typeof renderBanco === 'function') renderBanco();
+}
+
+// ════════════════════════════════════════════════════════════════════════════════════════════════
+// MELHORIA 1 — ARQUIVO DE MESES FECHADOS (desempenho). Tira de `pedidos` os pedidos de meses fechados
+// que estão 100% RESOLVIDOS, pra chaves por mês (pedidosArq_<AAAA-MM>) carregadas SOB DEMANDA. NADA é
+// apagado: só muda de gaveta. Índice leve `pedidosArqIndex` {num→mk} carrega no boot. Um pedido só
+// arquiva se `_pedidoVivo` devolver '' (vazio). Na dúvida, fica VIVO (nunca arquiva). Ver memória
+// melhoria1-arquivo-meses-fechados. NÃO roda sozinho: só pelo botão (simula → confirma → move 1 mês).
+// ════════════════════════════════════════════════════════════════════════════════════════════════
+let pedidosArqIndex = {};   // { 'num': 'AAAA-MM' } — leve, carrega no boot junto com `pedidos`
+let _arqCache = {};         // cache dos arquivos já carregados sob demanda: { mk: [pedidos...] }
+const _PV_SIT_VIVAS = ['em aberto', 'em andamento', 'aguardando', 'aguardando pagamento', 'aberto', 'a enviar', 'pronto para envio'];
+function _pvMk(p) { const d = p && p.data; if (!d) return ''; const s = (d instanceof Date) ? d.toISOString() : String(d); return s.slice(0, 7); }
+function _pvAberto(mk) { return !!mk && !(mesesFechados || []).includes(mk); }
+function _pvEmLoteFechado(id) { try { id = String(id); return Object.values(comissaoFechada || {}).some(v => (v && Array.isArray(v.lotes) ? v.lotes : []).some(l => Array.isArray(l.pedidos) && l.pedidos.map(String).includes(id))); } catch (e) { return false; } }
+function _pvRecebMesAberto(id) { try { id = String(id); return (recebimentosConsolidado || []).some(r => { const peds = String(r.nped || '').split(',').map(s => s.trim()); if (!peds.includes(id)) return false; const d = r.data instanceof Date ? r.data.toISOString() : String(r.data || ''); return _pvAberto(d.slice(0, 7)); }); } catch (e) { return false; } }
+function _pvTemCredNaoUsado(id) { try { id = String(id); return (creditosCliente || []).some(c => String(c.pedidoOrigem) === id && !c.usadoEm); } catch (e) { return false; } }
+function _pvEmAcordo(id) { try { id = String(id); return Object.keys(sistemaAcordo || {}).some(k => String(k).split('-')[0] === id); } catch (e) { return false; } }
+function _pvCitadoAjusteFechado(id) { try { id = String(id); return (ajustesMesFechado || []).some(a => String(a.pedido) === id && a.status !== 'ciente' && a.status !== 'concluido'); } catch (e) { return false; } }
+function _pvDevolucaoPendente(p) { try { return (devolucaoAcao || {})[String(p.id) + '|' + (p.nome || '')] === 'cobrar'; } catch (e) { return false; } }
+function _pvTrocaParAberto(p) {
+  try {
+    const id = String(p.id);
+    return (devolucoes || []).some(d => { const peds = String(credDevolucao(d)).match(/\d{4,6}/g) || []; if (!peds.includes(id)) return false; return peds.some(pc => { if (pc === id) return false; const par = pedidos.find(x => String(x.id) === pc) || (_arqCache && Object.values(_arqCache).flat().find(x => String(x.id) === pc)); return par && _pvAberto(_pvMk(par)); }); });
+  } catch (e) { return false; }
+}
+// Devolve o MOTIVO de o pedido estar vivo (string curta), ou '' se está 100% resolvido (pode arquivar).
+function _pedidoVivo(p) {
+  if (!p) return '';
+  const id = String(p.id);
+  const op = ((typeof getClassificacao === 'function' ? getClassificacao(p).operacao : '') || '').toLowerCase();
+  const vendaTroca = op === 'venda' || op === 'troca';
+  const loja = (typeof lojaFixes !== 'undefined' && lojaFixes[id]) || p.loja || '';
+  const vend = (typeof vendedorFixes !== 'undefined' && vendedorFixes[id]) || p.vendedor || '';
+  if (!String(loja).trim()) return 'sem loja';                                           // 12
+  if (!String(vend).trim()) return 'sem vendedor';                                       // 12
+  if (_PV_SIT_VIVAS.includes((p.situacao || '').toLowerCase())) return 'situação não-final no Bling (' + (p.situacao || '') + ')'; // 8
+  if (vendaTroca && !(typeof _pedidoAmostra === 'function' && _pedidoAmostra(p))) { try { if (_faltaPedido(p) > (typeof TOL_RECEB !== 'undefined' ? TOL_RECEB : 0.05)) return 'saldo a receber / boleto em aberto'; } catch (e) { } } // 1+2
+  if (_pvRecebMesAberto(id)) return 'recebimento/extrato em mês aberto';                  // 4 (+9/10 gateway/Rede pendente caem aqui)
+  if (_pvDevolucaoPendente(p)) return 'devolução/troca pendente';                         // 3
+  if (_pvTrocaParAberto(p)) return 'par da troca em mês aberto';                          // 11
+  if (_pvTemCredNaoUsado(id)) return 'crédito de troca não usado';                        // 7
+  if (_pvEmAcordo(id)) return 'acordo/renegociação em aberto';                            // 6
+  if (_pvCitadoAjusteFechado(id)) return 'ajuste de mês fechado não concluído';           // 13
+  if (_pvMk(p) >= '2026-12' && vendaTroca && !_pvEmLoteFechado(id)) return 'comissão pendente fora de lote'; // 5 (só dez/2026 v860+)
+  return '';
+}
+// ── Elegibilidade do MÊS pra arquivar: fechado E vendas fechadas E fora da janela da Edge (mais velho que o mês anterior).
+function _arqJanelaBlingFim() { const h = new Date(); let y = h.getFullYear(), m = h.getMonth() + 1; m -= 1; if (m < 1) { m += 12; y--; } return y + '-' + String(m).padStart(2, '0'); } // mês ANTERIOR (último que a Edge varre)
+function _mesElegivelArquivar(mk) {
+  if (!/^\d{4}-\d{2}$/.test(mk || '')) return false;
+  if (!(mesesFechados || []).includes(mk)) return false;
+  if (!(typeof vendasFechadas !== 'undefined' ? vendasFechadas : []).includes(mk)) return false;
+  return mk < _arqJanelaBlingFim();   // fora da janela (mais velho que o mês anterior)
+}
+// ── Índice/arquivos ──
+function _arqMesesArquivados() { const s = new Set(Object.values(pedidosArqIndex || {})); return [...s].sort(); }
+async function _carregarArquivoMes(mk) {
+  if (_arqCache[mk]) return _arqCache[mk];
+  let v = null; try { v = await loadData('pedidosArq_' + mk); } catch (e) { }
+  const arr = (Array.isArray(v) ? v : []).map(p => ({ ...p, data: p.data ? new Date(p.data) : null }));
+  _arqCache[mk] = arr; return arr;
+}
+// VERIFICADOR: cada nº aparece EXATAMENTE 1x somando pedidos + arquivos; índice e arquivos batem.
+async function _verificarArquivo() {
+  const problemas = []; const vistos = {};
+  pedidos.forEach(p => { const id = String(p.id); vistos[id] = (vistos[id] || 0) + 1; });
+  for (const mk of _arqMesesArquivados()) {
+    const arr = await _carregarArquivoMes(mk);
+    arr.forEach(p => { const id = String(p.id); vistos[id] = (vistos[id] || 0) + 1; if (pedidosArqIndex[id] !== mk) problemas.push('índice aponta ' + id + '→' + (pedidosArqIndex[id] || '(nada)') + ' mas está no arquivo ' + mk); });
+  }
+  Object.entries(vistos).forEach(([id, n]) => { if (n > 1) problemas.push('pedido ' + id + ' aparece ' + n + '× (duplicado entre pedidos e/ou arquivos)'); });
+  Object.entries(pedidosArqIndex || {}).forEach(([id, mk]) => { if (!vistos[id]) problemas.push('índice tem ' + id + '→' + mk + ' mas o pedido não está em lugar nenhum'); });
+  return { ok: problemas.length === 0, problemas };
+}
+// SIMULAÇÃO (não move nada): por mês elegível, quantos arquivaria × quantos ficam vivos + o motivo de cada vivo.
+function _simularArquivar() {
+  const porMes = {};
+  pedidos.forEach(p => {
+    const mk = _pvMk(p); if (!_mesElegivelArquivar(mk)) return;
+    const mot = _pedidoVivo(p);
+    const o = porMes[mk] || (porMes[mk] = { mk, arquiva: 0, vivos: 0, motivos: {}, idsArquiva: [] });
+    if (mot) { o.vivos++; o.motivos[mot] = (o.motivos[mot] || 0) + 1; } else { o.arquiva++; o.idsArquiva.push(String(p.id)); }
+  });
+  return Object.values(porMes).sort((a, b) => a.mk.localeCompare(b.mk));
+}
+// ARQUIVAR UM MÊS (ordem segura: grava arquivo → grava índice → só então encolhe pedidos).
+async function _arquivarMes(mk) {
+  if (!_mesElegivelArquivar(mk)) throw new Error('mês ' + mk + ' não é elegível pra arquivar');
+  const mover = pedidos.filter(p => _pvMk(p) === mk && !_pedidoVivo(p));
+  if (!mover.length) return { mk, n: 0 };
+  const jaArq = await _carregarArquivoMes(mk);
+  const idsJa = new Set(jaArq.map(p => String(p.id)));
+  const novoArq = jaArq.concat(mover.filter(p => !idsJa.has(String(p.id))));
+  const ok1 = await saveData('pedidosArq_' + mk, novoArq);                 // 1) grava o arquivo do mês
+  if (!ok1) throw new Error('não gravou o arquivo pedidosArq_' + mk);
+  _arqCache[mk] = novoArq;
+  mover.forEach(p => { pedidosArqIndex[String(p.id)] = mk; });
+  const ok2 = await saveData('pedidosArqIndex', pedidosArqIndex);          // 2) grava o índice
+  if (!ok2) { mover.forEach(p => { delete pedidosArqIndex[String(p.id)]; }); throw new Error('não gravou o índice'); }
+  const idsMover = new Set(mover.map(p => String(p.id)));
+  pedidos = pedidos.filter(p => !idsMover.has(String(p.id)));              // 3) só agora encolhe `pedidos`
+  await saveData('pedidos', pedidos);
+  _pedidosHist = _pedidosHist.filter(p => !idsMover.has(String(p.id)));    // some do histórico já carregado (se estava)
+  delete _histCarregados[mk]; _histVer++;
+  try { _dataVersion++; } catch (e) { }
+  return { mk, n: mover.length };
+}
+// TRAZER DE VOLTA UM PEDIDO (ordem segura: grava pedidos → depois tira do arquivo e do índice). Vira VIVO.
+async function _restaurarDoArquivo(num) {
+  num = String(num);
+  const mk = (pedidosArqIndex || {})[num]; if (!mk) return null;
+  const arr = await _carregarArquivoMes(mk);
+  const p = arr.find(x => String(x.id) === num); if (!p) { delete pedidosArqIndex[num]; await saveData('pedidosArqIndex', pedidosArqIndex); return null; }
+  if (!pedidos.find(x => String(x.id) === num)) { pedidos.push(p); await saveData('pedidos', pedidos); } // 1) grava pedidos
+  const resto = arr.filter(x => String(x.id) !== num);                     // 2) depois tira do arquivo e do índice
+  _arqCache[mk] = resto; await saveData('pedidosArq_' + mk, resto);
+  delete pedidosArqIndex[num]; await saveData('pedidosArqIndex', pedidosArqIndex);
+  const hi = _pedidosHist.findIndex(x => String(x.id) === num);           // se estava no histórico carregado, sai de lá (agora é vivo)
+  if (hi >= 0) { _pedidosHist.splice(hi, 1); _histVer++; }
+  try { _dataVersion++; } catch (e) { }
+  return p;
+}
+// DESARQUIVAR O MÊS INTEIRO (usado pelo reabrirMes).
+async function _desarquivarMes(mk) {
+  const arr = await _carregarArquivoMes(mk);
+  const have = new Set(pedidos.map(p => String(p.id)));
+  arr.forEach(p => { if (!have.has(String(p.id))) pedidos.push(p); });
+  await saveData('pedidos', pedidos);                                      // 1) pedidos primeiro
+  _arqCache[mk] = []; await saveData('pedidosArq_' + mk, []);              // 2) esvazia o arquivo
+  Object.keys(pedidosArqIndex).forEach(id => { if (pedidosArqIndex[id] === mk) delete pedidosArqIndex[id]; });
+  await saveData('pedidosArqIndex', pedidosArqIndex);
+  _pedidosHist = _pedidosHist.filter(p => _pvMk(p) !== mk);               // o mês virou vivo: sai do histórico carregado
+  delete _histCarregados[mk]; _histVer++;
+  try { _dataVersion++; } catch (e) { }
+  return { mk, n: arr.length };
+}
+// Antes de CRIAR um pedido novo (qualquer caminho): se o nº está arquivado, traz de volta e NÃO cria outro.
+// Retorna o pedido restaurado (já em `pedidos`) ou null. Síncrono-friendly: dispara a devolução e devolve o que achar.
+async function _antesDeCriarPedido(num) { try { if ((pedidosArqIndex || {})[String(num)]) return await _restaurarDoArquivo(num); } catch (e) { } return null; }
+// ROBÔ (RLS só deixa gravar flat*): NÃO move pedido; só marca o nº em flatArqPendentes. O Gestão (admin) devolve no boot.
+async function _marcarArqPendente(num) {
+  num = String(num); let lst = []; try { lst = (await loadData('flatArqPendentes')) || []; } catch (e) { }
+  if (!Array.isArray(lst)) lst = [];
+  if (!lst.includes(num)) { lst.push(num); await saveData('flatArqPendentes', lst); }
+}
+// GESTÃO no boot (admin): processa o que o robô marcou — traz os pedidos de volta pra `pedidos` e limpa a lista.
+async function _processarArqPendentes() {
+  if (!currentUser || !currentUser.admin) return 0;
+  let lst = []; try { lst = (await loadData('flatArqPendentes')) || []; } catch (e) { }
+  if (!Array.isArray(lst) || !lst.length) return 0;
+  let n = 0; for (const num of lst) { try { if (await _restaurarDoArquivo(num)) n++; } catch (e) { } }
+  await saveData('flatArqPendentes', []);
+  return n;
+}
+// Pré-passagem do sync: se a foto do Bling cita um pedido ARQUIVADO, traz de volta ANTES do merge (ou, no robô, marca pendente).
+async function _arqPrePassSync(nums) {
+  const ehRobo = (typeof window !== 'undefined' && window.__ROBO);
+  for (const num of (nums || [])) {
+    const n = String(num); if (!n || !(pedidosArqIndex || {})[n]) continue;
+    if (pedidos.find(p => String(p.id) === n)) continue;
+    try { if (ehRobo) await _marcarArqPendente(n); else await _restaurarDoArquivo(n); } catch (e) { }
+  }
+}
+// Carrega os arquivos dos meses pedidos (ou TODOS os arquivados, se vazio) pra _pedidosHist (só leitura). Cacheia por mês.
+async function garantirHistorico(meses) {
+  const alvo = (meses && meses.length) ? [...new Set(meses.map(m => String(m).slice(0, 7)))] : _arqMesesArquivados();
+  const arquivados = new Set(_arqMesesArquivados());
+  let mudou = false;
+  for (const mk of alvo) {
+    if (!mk || _histCarregados[mk]) continue;
+    if (!arquivados.has(mk)) { _histCarregados[mk] = true; continue; } // mês sem arquivo: nada a trazer
+    let arr = []; try { arr = await _carregarArquivoMes(mk); } catch (e) { arr = []; }
+    const have = new Set(_pedidosHist.map(p => String(p.id)));
+    const liveHave = new Set(pedidos.map(p => String(p.id)));
+    (arr || []).forEach(p => { const id = String(p.id); if (!have.has(id) && !liveHave.has(id)) _pedidosHist.push(p); });
+    _histCarregados[mk] = true; mudou = true;
+  }
+  if (mudou) { _histVer++; try { _dataVersion++; } catch (e) { } } // invalida caches (boletos/recebimentos) p/ recalcular já com o histórico
+  return _pedidosHist;
+}
+// Garante o histórico ANTES de desenhar uma tela de histórico, mantendo os render* síncronos (usam pedidosTodos()).
+function _histThenRender(nome, fn, meses) {
+  if (typeof garantirHistorico !== 'function' || !_arqMesesArquivados().length) { return _perf(nome, fn); }
+  garantirHistorico(meses).then(() => { try { _perf(nome, fn); } catch (e) { try { _perf(nome, fn); } catch (_) { } } }, () => _perf(nome, fn));
+}
+// BOTÃO "📦 Arquivar fechados" (admin): SIMULA primeiro, mostra por mês, e move UM MÊS POR VEZ (confirma cada um).
+async function arquivarFechadosUI() {
+  if (!currentUser || !currentUser.admin) { alert('Só administrador pode arquivar.'); return; }
+  const sim = _simularArquivar();
+  if (!sim.length || !sim.some(m => m.arquiva > 0)) { alert('📦 Nada a arquivar.\n\nSó arquivo pedido 100% resolvido de mês fechado, com vendas fechadas e fora da janela do Bling (mais velho que o mês anterior). Nenhum mês elegível tem pedido resolvido agora.'); return; }
+  const resumo = sim.map(m => {
+    const mot = Object.entries(m.motivos).map(([k, v]) => '      · ' + v + ' ' + k).join('\n');
+    return `• ${mesLabel(m.mk)}: arquivaria ${m.arquiva}, ficam vivos ${m.vivos}` + (m.vivos ? '\n' + mot : '');
+  }).join('\n');
+  if (!confirm('📦 ARQUIVAR FECHADOS (simulação — nada foi movido ainda):\n\n' + resumo + '\n\nVou mover UM MÊS POR VEZ, pedindo confirmação a cada um. Nada é apagado (só muda de gaveta) e dá pra reabrir o mês depois. Começar?')) return;
+  let movidos = 0;
+  for (const m of sim) {
+    if (!m.arquiva) continue;
+    if (!confirm(`Arquivar ${mesLabel(m.mk)} agora? ${m.arquiva} pedido(s) resolvido(s) saem de "pedidos" pro arquivo do mês (${m.vivos} vivo(s) continuam). Reversível.`)) continue;
+    try {
+      const r = await _arquivarMes(m.mk);
+      const chk = await _verificarArquivo();
+      if (!chk.ok) { alert('⚠ Parei em ' + mesLabel(m.mk) + ': o verificador achou problema:\n\n' + chk.problemas.join('\n') + '\n\nNada mais foi movido. Me chame.'); break; }
+      movidos += r.n;
+    } catch (e) { alert('❌ Não consegui arquivar ' + mesLabel(m.mk) + ': ' + ((e && e.message) || e) + '\n\nNada foi perdido (a ordem de gravação protege). Pare e me chame.'); break; }
+  }
+  if (movidos) { try { _dataVersion++; } catch (e) { } try { if (typeof renderPedidosTable === 'function') renderPedidosTable(); } catch (e) { } alert('✅ Arquivei ' + movidos + ' pedido(s). O dia a dia fica mais leve; as telas de mês fechado leem as fotos e o detalhe cru é carregado sob demanda. Reabrir o mês traz tudo de volta.'); }
 }
 // ════════════════ FECHAR VENDAS DO MÊS (foto do faturamento; separado do fechamento financeiro) ════════════════
 function _mesesComVendas() { const s = new Set(); pedidos.forEach(p => { const m = _ymDia(p.data); if (m) s.add(m); }); return [...s].sort().reverse(); }
@@ -20368,6 +20613,7 @@ function desfazerFolhaMes() {
 function renderCadastro() {
   initLojaCadastro();
   seedEmpresas();
+  const pedidos = pedidosTodos();   // as listas (lojas/vendedores/anos) incluem quem só aparece em pedido arquivado (só leitura)
   const lojas = new Set(Object.keys(lojaCadastro));
   pedidos.forEach(p => { if (p.loja) lojas.add(p.loja); });
   const el = document.getElementById('v-cadastro');
@@ -20627,7 +20873,7 @@ function addComissaoExtra(nome) {
   const pid = (inp && inp.value || '').trim().replace(/^#/, '');
   if (!pid) return;
   const cfg = outroCfg(nome);
-  if (!pedidos.find(p => String(p.id) === pid)) { alert('Pedido #' + pid + ' não encontrado no sistema.'); return; }
+  if (!pedidosTodos().find(p => String(p.id) === pid)) { alert('Pedido #' + pid + ' não encontrado no sistema.'); return; } // inclui arquivado
   if (cfg.extras.map(String).includes(pid)) { alert('Pedido #' + pid + ' já está na lista da ' + nome + '.'); return; }
   cfg.extras = [...cfg.extras, pid];
   comissaoOutros[nome] = cfg;
@@ -20720,7 +20966,7 @@ let _metaCadAno = '', _metaCadMes = '';
 function setMetaCad(campo, val) { if (campo === 'ano') _metaCadAno = val; else _metaCadMes = val; renderCadastro(); }
 // Copia as metas do MÊS ANTERIOR para o mês/ano selecionado no cadastro.
 function copiarMetasMesAnterior() {
-  const anos = [...new Set(pedidos.map(p => p.data && new Date(p.data).getFullYear()).filter(Boolean))].map(String).sort();
+  const anos = [...new Set(pedidosTodos().map(p => p.data && new Date(p.data).getFullYear()).filter(Boolean))].map(String).sort();
   const ano = _metaCadAno || anos[anos.length - 1] || String(new Date().getFullYear());
   const mes = _metaCadMes || '06';
   const d = new Date(+ano, +mes - 2, 1); // 1º dia do mês anterior
@@ -20998,6 +21244,7 @@ async function executarExclusao() {
 
 // Helper: retorna a célula de checkbox para adicionar nas tabelas
 function delCheckbox(source, idx) {
+  if (idx < 0) return '<td style="width:32px"></td>'; // pedido ARQUIVADO (não está em `pedidos`): sem exclusão inline (não se apaga do arquivo pela tela)
   // Mantém o que já estava flegado ao redesenhar a tela (ex.: você marca com um filtro,
   // troca/limpa o filtro e a seleção continua marcada).
   const marcado = deleteSelection.has(source + ':' + idx) ? ' checked' : '';
@@ -21284,6 +21531,8 @@ async function _impBlingConta(ricoKey, detKey, empresa, flag) {
   if (!rico || !Array.isArray(rico.registros)) return 0;
   det = det || {};
   const IGNORAR = new Set(['Cancelado', 'Atualização de estoque', 'Atualização de Estoque', 'Correios']);
+  // MELHORIA 1: se a foto do Bling cita um pedido ARQUIVADO, traz de volta pra `pedidos` ANTES do merge (ou, no robô, marca pendente). Nunca recria duplicado.
+  try { await _arqPrePassSync(rico.registros.map(r => String(r.numero || r.pedido || ''))); } catch (e) { }
   const pedById = new Map(pedidos.map(p => [String(p.id), p]));
   let add = 0, upd = 0;
   rico.registros.forEach(r => {
@@ -21411,6 +21660,7 @@ async function _impBlingConta(ricoKey, detKey, empresa, flag) {
     }
     // Pedido NOVO: não cria para status que não são venda (Cancelado/Atualização de estoque/Correios).
     // Se o pedido JÁ existe, o cancelamento é aplicado no bloco acima (situacao -> Cancelado, para de contar).
+    if ((pedidosArqIndex || {})[num]) return; // MELHORIA 1: arquivado (já restaurado na pré-passagem, ou marcado pendente no robô) — nunca recria
     if (IGNORAR.has(String(r.situacao || ''))) return;
     if (_mesVendasFechado(r.data)) return; // mês de vendas fechadas: não cria pedido novo (o detector avisa "pedido novo no Bling")
     const _d = r.data ? new Date(r.data + 'T03:00:00.000Z') : null;
@@ -21461,12 +21711,12 @@ async function _impBlingConta(ricoKey, detKey, empresa, flag) {
 
 // Etapa 1 (segurança): os dados só carregam DEPOIS de haver sessão (antes o boot carregava pela anon).
 let _tudoCarregado = false;
-async function _bootPosLogin() { if (_tudoCarregado) return; await carregarTudo(); _tudoCarregado = true; }
+async function _bootPosLogin() { if (_tudoCarregado) return; await carregarTudo(); _tudoCarregado = true; try { const n = await _processarArqPendentes(); if (n) console.log('Melhoria 1: ' + n + ' pedido(s) devolvido(s) do arquivo (marcados pelo robô).'); } catch (e) { } }
 async function carregarTudo() {
   // Carrega dados salvos
   const keys = ['pedidos','contasPagar','recorrencias','condicoesPagamento','fornecedoresCompras','colecoes','compras','formaPagamento','recebimentosConsolidado','boletoStatus','boletoConfig',
     'boletoCobrancaStatus','boletoProtesto','boletosAvulsos','msgCobrancaTpl','boletoAvisado','extratoBancario','extratoLinks','extratoLixeira','devolucoes','devolucaoCredito',
-    'lojaFixes','vendedorFixes','opMapping','lojaCadastro','empresasCadastro','bancosCadastro','vendasFilters','manualLinks','formaManualMap','formaOverrideMap','difAceita','dateFilters','devolucaoAcao','debitoLinks','extratoContaBanco','repasseLinks','receitasAvulsas','receitaLinks','recebOrfaoInfo','saldosIniciais','saldosDiarios','saldoInicialDia','saldoDiaCP','creditosCliente','comissaoVendedor','comissaoOutros','comissaoExcecoes','metasComissao','comissaoFaixas','comConferido','comissaoFechada','freteOverride','diferencaOverride','baseOverride','pctOverride','vendedorOverride','recebPeriodoAnt','diasFechados','mesesFechados','recebDesvinculado','recebEntrada','ligadosAutoReceb','funcionariosRH','folhaRH','comprasDriveLidos','driveSyncLidos','divergenciasVendas','obsPedido','acordos','sistemaAcordo','feriasRH','budgets','desenvColecoes','insumosBase','crFechado','cpFechado','balanceteFechado','vendasFechado','vendasFechadas','vendasFechadasLog','ajustesMesFechado','ajustesMesFechadoManual','devolucoesImportadoEm','produtoColecao','colecaoSugerida','colecoesLista','blingCustos','blingPendencias','deParaFornecedores','colecoesPL','afazeres','rotinasAfazeres','blingLojaMap','calcParcelamento','cupomConfig','indicacaoPedido','correiosInformado','margemMinSeg','brindeVinculo','campanhas','campanhaPedido','embalagemSeg','embalagemPedido','tarifaBoletoItau','taxaInformada','campanhaCustoPedido','campanhaCustoPadraoPct','correiosEstimadoSeg','blingPedidoNF'];
+    'lojaFixes','vendedorFixes','opMapping','lojaCadastro','empresasCadastro','bancosCadastro','vendasFilters','manualLinks','formaManualMap','formaOverrideMap','difAceita','dateFilters','devolucaoAcao','debitoLinks','extratoContaBanco','repasseLinks','receitasAvulsas','receitaLinks','recebOrfaoInfo','saldosIniciais','saldosDiarios','saldoInicialDia','saldoDiaCP','creditosCliente','comissaoVendedor','comissaoOutros','comissaoExcecoes','metasComissao','comissaoFaixas','comConferido','comissaoFechada','freteOverride','diferencaOverride','baseOverride','pctOverride','vendedorOverride','recebPeriodoAnt','diasFechados','mesesFechados','recebDesvinculado','recebEntrada','ligadosAutoReceb','funcionariosRH','folhaRH','comprasDriveLidos','driveSyncLidos','divergenciasVendas','obsPedido','acordos','sistemaAcordo','feriasRH','budgets','desenvColecoes','insumosBase','crFechado','cpFechado','balanceteFechado','vendasFechado','vendasFechadas','vendasFechadasLog','ajustesMesFechado','ajustesMesFechadoManual','devolucoesImportadoEm','produtoColecao','colecaoSugerida','colecoesLista','blingCustos','blingPendencias','deParaFornecedores','colecoesPL','afazeres','rotinasAfazeres','blingLojaMap','calcParcelamento','cupomConfig','indicacaoPedido','correiosInformado','margemMinSeg','brindeVinculo','campanhas','campanhaPedido','embalagemSeg','embalagemPedido','tarifaBoletoItau','taxaInformada','campanhaCustoPedido','campanhaCustoPadraoPct','correiosEstimadoSeg','blingPedidoNF','pedidosArqIndex'];
   try { if (Object.keys(_pendentesSync).length) await _flushPendentes(); } catch (e) {} // Fase 2: sobe pendências ANTES de carregar, pra não perder no F5
   const _bulk = await loadDataBulk(keys);   // busca tudo EM PARALELO (F5 rápido)
   for (const k of keys) {
@@ -21474,6 +21724,7 @@ async function carregarTudo() {
     try { _histQtd[k] = _contarItens(v); } catch (e) {} // baseline p/ o histórico (detecta DIMINUIÇÃO já na 1ª alteração)
     if (!v) continue;
     if (k==='pedidos') pedidos = v.map(p=>({...p,data:p.data?new Date(p.data):null}));
+    else if (k==='pedidosArqIndex') pedidosArqIndex = v || {};
     else if (k==='contasPagar') contasPagar = v.map(c=>({...c,vencimento:c.vencimento?new Date(c.vencimento):null,dataPag:c.dataPag?new Date(c.dataPag):null}));
     else if (k==='recorrencias') recorrencias = v || [];
     else if (k==='condicoesPagamento') condicoesPagamento = v || [];
@@ -22145,6 +22396,7 @@ const AF = (function () {
     return { fat: fat, rec: rec };
   }
   async function aplicarBloqueado(pedido, conta, campo, para, btn) {
+    if ((pedidosArqIndex || {})[String(pedido)] && typeof _restaurarDoArquivo === 'function') await _restaurarDoArquivo(pedido); // ajuste de mês fechado reabre o arquivado (vira vivo) antes de editar
     const p = (pedidos || []).find(x => String(x.id) === String(pedido) && (String(x.empresa || '') === conta || (conta === 'Rokbox' && !x.empresa)));
     if (!p) { alert('Pedido #' + pedido + ' não encontrado no Gestão.'); return; }
     const imp = _impactoBloqueado(p, campo, para);

@@ -79,10 +79,10 @@ test('(c) visibilidade por papel: itens so-admin iguais a hoje; ⚙ some se nada
     const disp = id => document.getElementById(id).style.display;
     // ADMIN
     currentUser = { admin: true, perms: [] }; applyPermissions();
-    const admin = { usuarios: disp('cfg-usuarios'), conf: disp('cfg-conferencia'), arm: disp('cfg-armazenamento'), gear: disp('btn-config') };
+    const admin = { usuarios: disp('cfg-usuarios'), conf: disp('cfg-conferencia'), arm: disp('cfg-armazenamento'), arq: disp('cfg-arquivar'), gear: disp('btn-config') };
     // NAO-admin: itens so-admin somem, mas backup/powerbi continuam (⚙ fica)
     currentUser = { admin: false, perms: ['dashboard'] }; applyPermissions();
-    const naoAdmin = { usuarios: disp('cfg-usuarios'), conf: disp('cfg-conferencia'), arm: disp('cfg-armazenamento'), gear: disp('btn-config') };
+    const naoAdmin = { usuarios: disp('cfg-usuarios'), conf: disp('cfg-conferencia'), arm: disp('cfg-armazenamento'), arq: disp('cfg-arquivar'), gear: disp('btn-config') };
     // se TODOS os itens somem, o ⚙ some
     [...document.querySelectorAll('#config-menu .cfg-item')].forEach(it => it.style.display = 'none');
     const menu = document.getElementById('config-menu'); const bc = document.getElementById('btn-config');
@@ -95,10 +95,12 @@ test('(c) visibilidade por papel: itens so-admin iguais a hoje; ⚙ some se nada
   expect(r.admin.usuarios).toBe('flex');
   expect(r.admin.conf).toBe('flex');
   expect(r.admin.arm).toBe('flex');
+  expect(r.admin.arq, 'admin ve Arquivar fechados').toBe('flex');
   expect(r.admin.gear).toBe('inline-flex');
   expect(r.naoAdmin.usuarios, 'nao-admin nao ve Usuarios').toBe('none');
   expect(r.naoAdmin.conf, 'nao-admin nao ve Conferencia').toBe('none');
   expect(r.naoAdmin.arm, 'nao-admin nao ve Armazenamento').toBe('none');
+  expect(r.naoAdmin.arq, 'nao-admin nao ve Arquivar fechados').toBe('none');
   expect(r.naoAdmin.gear, '⚙ continua (backup/powerbi visiveis)').toBe('inline-flex');
   expect(r.gearVazio, 'sem nenhum item visivel, ⚙ some').toBe('none');
 });

@@ -322,9 +322,20 @@ async function carregarPedidos(){
   try{
     const gk = ch => fetch(`${SUPA_URL}/rest/v1/sistema_dados?device_id=eq.${DEV}&chave=eq.${ch}&select=valor`,{headers:{apikey:SUPA_KEY,Authorization:'Bearer '+_bearer},cache:'no-store'}).then(r=>r.json()).then(j=>(Array.isArray(j)&&j[0])?JSON.parse(j[0].valor):null);
     const [peds, lc] = await Promise.all([gk('pedidos'), gk('lojaCadastro')]);
-    _pedidosRaw = peds||[]; // guarda os pedidos crus (com as linhas/SKU) pra aba Produtos
+    let pedsAll = peds || [];
+    // ARQUIVO (melhoria 1): junta os pedidos arquivados de mês fechado (o placar mostra TODOS os meses; números iguais ao de antes).
+    try {
+      const idx = await gk('pedidosArqIndex');
+      if (idx && typeof idx === 'object') {
+        const meses = [...new Set(Object.values(idx))].filter(Boolean);
+        const arqs = await Promise.all(meses.map(m => gk('pedidosArq_' + m)));
+        const have = new Set(pedsAll.map(p => String(p.id)));
+        arqs.forEach(a => (a || []).forEach(p => { const id = String(p.id); if (!have.has(id)) { pedsAll.push(p); have.add(id); } }));
+      }
+    } catch (e) { }
+    _pedidosRaw = pedsAll; // guarda os pedidos crus (com as linhas/SKU) pra aba Produtos
     _lojaCad = lc || {}; // cadastro de lojas -> operação real (mesma lógica do Gestão)
-    dadosSistema = { atualizado:new Date().toISOString(), registros:_pedToRegs(peds||[], '', lc) }; // TODOS os meses (o render filtra pelo mês escolhido)
+    dadosSistema = { atualizado:new Date().toISOString(), registros:_pedToRegs(pedsAll, '', lc) }; // TODOS os meses (o render filtra pelo mês escolhido)
     _popMeses();
   }catch(e){ if(fonte==='sistema') document.getElementById('sub').textContent='sem conexão (Sistema), tentando de novo…'; }
 }
