@@ -587,7 +587,7 @@ async function _sbToken() {
 const EMPRESA_ID = 'rokbox_financeiro';
 
 // Versão visível no topo (ajuda a confirmar se o navegador pegou a última publicação)
-const APP_VERSION = 'v862/10-915';
+const APP_VERSION = 'v863/10-916';
 
 // ── AVISO DE VERSÃO NOVA + trava de salvar em ABA VELHA ───────────────────────────────────────
 // Se o site publicado estiver com versão MAIS NOVA que esta aba, mostra uma faixa "clique p/ atualizar"
@@ -8183,15 +8183,38 @@ function relatorioContasPorBanco() {
   const repDataBR = repData.split('-').reverse().join('/');
   const saldoIni = getSaldoDiaCP(repData); // relatório de aprovação do CP usa o saldo MANUAL da tela (saldoDiaCP)
   const saldoFinal = +(saldoIni - totalGeral).toFixed(2);
-  // ── ENTRADAS PREVISTAS DO DIA do relatório (boletos a receber vencendo hoje + créditos já no extrato hoje) ──
-  // O saldo inicial é o começo do dia (não inclui os créditos de hoje), então somar as entradas do dia não dobra.
+  // ── ENTRADAS PREVISTAS DO DIA (regra D+1) ──────────────────────────────────────────────────────────────
+  // Boleto pago pelo cliente SÓ cai no banco no próximo dia útil depois do vencimento (_dataEntradaBoletoCP).
+  // Logo a ENTRADA de hoje são os boletos cuja DATA DE ENTRADA é o dia do relatório (normalmente venceram no
+  // dia útil anterior) + os créditos JÁ no extrato de hoje. Os que VENCEM hoje entram amanhã (seção à parte,
+  // informativa, NÃO soma no saldo de hoje). Item 5: boleto cujo crédito já está no extrato de hoje (ligado
+  // pela conciliação) não é previsto de novo — o crédito do extrato já conta.
+  const _entraHoje = v => _dataEntradaBoletoCP(v) === repData;
+  const _venceHoje = v => _toDateInput(v) === repData;
+  const _pedCreditoHoje = new Set();
+  (extratoBancario || []).forEach(t => { if ((t.valor || 0) > 0 && t.data && _toDateInput(t.data) === repData) { const lk = extratoLinks[t.id]; if (lk && lk.pedido) String(lk.pedido).split(',').forEach(p => _pedCreditoHoje.add(String(p).trim())); } });
+  const _semCreditoHoje = pedido => !(pedido && _pedCreditoHoje.has(String(pedido).trim()));
+  const _abertoBol = b => boletoStatus[b.key] && !(typeof sistemaAcordo !== 'undefined' && sistemaAcordo[b.key]) && !(boletoCobrancaStatus[b.key] && boletoCobrancaStatus[b.key].pago);
+  // (2) boletos que CAEM hoje (entrada = hoje)
   const _boletosDia = (typeof getBoletosDaForma === 'function' ? getBoletosDaForma() : [])
-    .filter(b => boletoStatus[b.key] && !(typeof sistemaAcordo !== 'undefined' && sistemaAcordo[b.key]) && !(boletoCobrancaStatus[b.key] && boletoCobrancaStatus[b.key].pago) && b.vencimento && _toDateInput(b.vencimento) === repData)
-    .map(b => ({ cliente: b.cliente || '', pedido: b.pedido || '', parcela: (b.totalParcelas > 1 ? `${b.parcela}/${b.totalParcelas}` : ''), valor: +b.valor || 0 }));
+    .filter(b => _abertoBol(b) && b.vencimento && _entraHoje(b.vencimento) && _semCreditoHoje(b.pedido))
+    .map(b => ({ cliente: b.cliente || '', pedido: b.pedido || '', parcela: (b.totalParcelas > 1 ? `${b.parcela}/${b.totalParcelas}` : ''), valor: +b.valor || 0, venc: b.vencimento }));
   const _avulsosDia = (boletosAvulsos || [])
-    .filter(a => !a.dataPagamento && a.vencimento && _toDateInput(a.vencimento) === repData)
-    .map(a => ({ cliente: a.cliente || '(avulso Itaú)', pedido: a.pedido || '', parcela: '', valor: +a.valorTitulo || 0 }));
+    .filter(a => !a.dataPagamento && a.vencimento && _entraHoje(a.vencimento) && _semCreditoHoje(a.pedido))
+    .map(a => ({ cliente: a.cliente || '(avulso Itaú)', pedido: a.pedido || '', parcela: '', valor: +a.valorTitulo || 0, venc: a.vencimento }));
   const boletosDia = _boletosDia.concat(_avulsosDia);
+  // (3) boletos que VENCEM hoje → entram amanhã (próximo dia útil). Informativo, não soma no saldo de hoje.
+  const _dataAmanha = _dataEntradaBoletoCP(repData);
+  const _dataAmanhaBR = _dataAmanha.split('-').reverse().join('/');
+  const _boletosVenceHoje = (typeof getBoletosDaForma === 'function' ? getBoletosDaForma() : [])
+    .filter(b => _abertoBol(b) && b.vencimento && _venceHoje(b.vencimento) && _semCreditoHoje(b.pedido))
+    .map(b => ({ cliente: b.cliente || '', pedido: b.pedido || '', parcela: (b.totalParcelas > 1 ? `${b.parcela}/${b.totalParcelas}` : ''), valor: +b.valor || 0, venc: b.vencimento }));
+  const _avulsosVenceHoje = (boletosAvulsos || [])
+    .filter(a => !a.dataPagamento && a.vencimento && _venceHoje(a.vencimento) && _semCreditoHoje(a.pedido))
+    .map(a => ({ cliente: a.cliente || '(avulso Itaú)', pedido: a.pedido || '', parcela: '', valor: +a.valorTitulo || 0, venc: a.vencimento }));
+  const boletosVenceHoje = _boletosVenceHoje.concat(_avulsosVenceHoje);
+  const totVenceHoje = +boletosVenceHoje.reduce((s, b) => s + b.valor, 0).toFixed(2);
+  // créditos JÁ no extrato de hoje (dinheiro que já caiu)
   const creditosDia = (extratoBancario || [])
     .filter(t => (t.valor || 0) > 0 && t.data && _toDateInput(t.data) === repData)
     .map(t => ({ banco: (t.banco || '(sem banco)'), memo: t.memo || '', valor: +t.valor || 0 }));
@@ -8199,13 +8222,11 @@ function relatorioContasPorBanco() {
   const totCreditos = +creditosDia.reduce((s, c) => s + c.valor, 0).toFixed(2);
   const totalEntradas = +(totBoletos + totCreditos).toFixed(2);
   const saldoProjetado = +(saldoIni + totalEntradas - totalGeral).toFixed(2);
-  // Boletos a RECEBER A VENCER (ainda não pagos): o pipeline de entradas futuras. Informativo, NÃO soma no saldo de
-  // hoje (é dinheiro dos próximos dias). Respeita o FILTRO DE DATA: com filtro ativo, só os boletos cujo vencimento
-  // cai no período filtrado; sem filtro, os de vencimento futuro (> dia do relatório).
-  // "a vencer" NÃO inclui o dia do relatório (esse já aparece em "Entradas previstas — vence hoje"), pra não duplicar o boleto nem dobrar o total.
-  const _vencVale = v => _toDateInput(v) !== repData && (dfAtivo() ? passaData(v) : (_toDateInput(v) > repData));
+  // (4) Boletos A VENCER (futuros): informativo, NÃO soma hoje. Respeita o filtro de data. Exclui os que já
+  // aparecem em "caem hoje" (entrada hoje) e em "vencem hoje", pra não repetir.
+  const _vencVale = v => !_venceHoje(v) && !_entraHoje(v) && (dfAtivo() ? passaData(v) : (_toDateInput(v) > repData));
   const _boletosVencer = (typeof getBoletosDaForma === 'function' ? getBoletosDaForma() : [])
-    .filter(b => boletoStatus[b.key] && !(typeof sistemaAcordo !== 'undefined' && sistemaAcordo[b.key]) && !(boletoCobrancaStatus[b.key] && boletoCobrancaStatus[b.key].pago) && b.vencimento && _vencVale(b.vencimento))
+    .filter(b => _abertoBol(b) && b.vencimento && _vencVale(b.vencimento))
     .map(b => ({ cliente: b.cliente || '', pedido: b.pedido || '', parcela: (b.totalParcelas > 1 ? `${b.parcela}/${b.totalParcelas}` : ''), valor: +b.valor || 0, venc: b.vencimento }));
   const _avulsosVencer = (boletosAvulsos || [])
     .filter(a => !a.dataPagamento && a.vencimento && _vencVale(a.vencimento))
@@ -8214,19 +8235,26 @@ function relatorioContasPorBanco() {
   const totVencer = +boletosVencer.reduce((s, b) => s + b.valor, 0).toFixed(2);
   const entradasDiaHTML = (boletosDia.length || creditosDia.length) ? `
     <h2>📥 Entradas previstas em ${repDataBR} <span class="cnt">total ${fmtVal(totalEntradas)}</span></h2>
-    ${boletosDia.length ? `<table><thead><tr><th>Boleto a receber (vence hoje)</th><th>Pedido</th><th>Cliente</th><th class="r">Valor</th></tr></thead><tbody>
-      ${boletosDia.map(b => `<tr><td>Boleto${b.parcela ? ' ' + b.parcela : ''}</td><td>${esc(b.pedido)}</td><td>${esc(b.cliente)}</td><td class="r">${fmtVal(b.valor)}</td></tr>`).join('')}
-      <tr class="sub"><td colspan="3">Subtotal boletos a receber</td><td class="r">${fmtVal(totBoletos)}</td></tr></tbody></table>` : ''}
+    <div class="meta">Boleto pago cai no banco no dia útil seguinte ao vencimento (D+1): aqui entram os que venceram no dia útil anterior e caem hoje, mais os créditos já no extrato de hoje.</div>
+    ${boletosDia.length ? `<table><thead><tr><th>Boleto a receber (cai hoje)</th><th>Venc. original</th><th>Pedido</th><th>Cliente</th><th class="r">Valor</th></tr></thead><tbody>
+      ${boletosDia.map(b => `<tr><td>Boleto${b.parcela ? ' ' + b.parcela : ''}</td><td>${fmtD(b.venc)}</td><td>${esc(b.pedido)}</td><td>${esc(b.cliente)}</td><td class="r">${fmtVal(b.valor)}</td></tr>`).join('')}
+      <tr class="sub"><td colspan="4">Subtotal boletos que caem hoje</td><td class="r">${fmtVal(totBoletos)}</td></tr></tbody></table>` : ''}
     ${creditosDia.length ? `<table><thead><tr><th>Crédito já no extrato (hoje)</th><th>Banco</th><th class="r">Valor</th></tr></thead><tbody>
       ${creditosDia.map(c => `<tr><td>${esc(c.memo || 'Crédito')}</td><td>${esc(c.banco)}</td><td class="r">${fmtVal(c.valor)}</td></tr>`).join('')}
       <tr class="sub"><td colspan="2">Subtotal créditos no extrato</td><td class="r">${fmtVal(totCreditos)}</td></tr></tbody></table>` : ''}` :
-    `<h2>📥 Entradas previstas em ${repDataBR}</h2><div class="bsaldo">Nenhuma entrada prevista para este dia (nenhum boleto vencendo hoje nem crédito já no extrato).</div>`;
+    `<h2>📥 Entradas previstas em ${repDataBR}</h2><div class="bsaldo">Nenhuma entrada prevista para este dia (nenhum boleto caindo hoje nem crédito já no extrato).</div>`;
+  const venceHojeHTML = boletosVenceHoje.length ? `
+    <h2>📆 Vencem hoje — entram amanhã (${_dataAmanhaBR}) <span class="cnt">total ${fmtVal(totVenceHoje)}</span></h2>
+    <div class="meta">Vencem em ${repDataBR}, mas o dinheiro só cai no próximo dia útil (${_dataAmanhaBR}): NÃO entra no saldo de hoje.</div>
+    <table><thead><tr><th>Boleto</th><th>Pedido</th><th>Cliente</th><th class="r">Valor</th></tr></thead><tbody>
+      ${boletosVenceHoje.map(b => `<tr><td>Boleto${b.parcela ? ' ' + b.parcela : ''}</td><td>${esc(b.pedido)}</td><td>${esc(b.cliente)}</td><td class="r">${fmtVal(b.valor)}</td></tr>`).join('')}
+      <tr class="sub"><td colspan="3">Subtotal vencem hoje (entram amanhã)</td><td class="r">${fmtVal(totVenceHoje)}</td></tr></tbody></table>` : '';
   const boletosVencerHTML = boletosVencer.length ? `
     <h2>📅 Boletos a vencer — a receber ${dfAtivo() ? 'no período filtrado' : 'nos próximos dias'} <span class="cnt">total ${fmtVal(totVencer)}</span></h2>
-    <table><thead><tr><th>Vencimento</th><th>Pedido</th><th>Cliente</th><th class="r">Valor</th></tr></thead><tbody>
-      ${boletosVencer.map(b => `<tr><td>${fmtD(b.venc)}</td><td>${esc(b.pedido)}</td><td>${esc(b.cliente)}${b.parcela ? ' (' + b.parcela + ')' : ''}</td><td class="r">${fmtVal(b.valor)}</td></tr>`).join('')}
-      <tr class="sub"><td colspan="3">Subtotal boletos a vencer</td><td class="r">${fmtVal(totVencer)}</td></tr></tbody></table>` : '';
-  const entradasHTML = entradasDiaHTML + boletosVencerHTML;
+    <table><thead><tr><th>Vencimento</th><th>Entra em</th><th>Pedido</th><th>Cliente</th><th class="r">Valor</th></tr></thead><tbody>
+      ${boletosVencer.map(b => `<tr><td>${fmtD(b.venc)}</td><td>${_dataEntradaBoletoCP(b.venc).split('-').reverse().join('/')}</td><td>${esc(b.pedido)}</td><td>${esc(b.cliente)}${b.parcela ? ' (' + b.parcela + ')' : ''}</td><td class="r">${fmtVal(b.valor)}</td></tr>`).join('')}
+      <tr class="sub"><td colspan="4">Subtotal boletos a vencer</td><td class="r">${fmtVal(totVencer)}</td></tr></tbody></table>` : '';
+  const entradasHTML = entradasDiaHTML + venceHojeHTML + boletosVencerHTML;
   let body = '';
   bancos.forEach(b => {
     const arr = grupos[b]; const sub = arr.reduce((s, c) => s + (c.valor || 0), 0);
@@ -8258,6 +8286,7 @@ function relatorioContasPorBanco() {
       <div style="color:#b3261e">− Total a pagar: <strong>${fmtVal(totalGeral)}</strong></div>
       <div style="font-size:19px;margin-top:4px;border-top:1px solid #999;padding-top:6px">= Saldo projetado (com entradas): <strong style="color:${saldoProjetado < 0 ? '#b3261e' : '#1b7a3d'}">${fmtVal(saldoProjetado)}</strong></div>
       <div style="font-size:12px;color:#666;margin-top:4px">(só saldo − a pagar, sem as entradas: ${fmtVal(saldoFinal)})</div>
+      ${boletosVenceHoje.length ? `<div style="font-size:13px;color:#8a6d00;margin-top:8px">📆 Vencem hoje, entram amanhã (${_dataAmanhaBR}): <strong>${fmtVal(totVenceHoje)}</strong> <span style="color:#666">— não entra no saldo de hoje.</span></div>` : ''}
       ${boletosVencer.length ? `<div style="font-size:13px;color:#1b7a3d;margin-top:8px;border-top:1px dashed #bbb;padding-top:6px">📅 Ainda a receber (boletos a vencer): <strong>${fmtVal(totVencer)}</strong> <span style="color:#666">— não entra no saldo de hoje, é o que pinga nos próximos dias.</span></div>` : ''}
     </div>
     <div class="noprint"><button onclick="window.print()">🖨️ Imprimir / Salvar PDF</button></div>
@@ -10523,6 +10552,14 @@ const _FERIADOS_MOVEIS = new Set(['2025-03-03','2025-03-04','2025-04-18','2025-0
 function _ehFeriadoNac(iso){ return _FERIADOS_FIXOS.has(iso.slice(5,10)) || _FERIADOS_MOVEIS.has(iso); }
 function _isoDeData(d){ const dt = d instanceof Date ? d : new Date(d); return dt.getFullYear()+'-'+String(dt.getMonth()+1).padStart(2,'0')+'-'+String(dt.getDate()).padStart(2,'0'); }
 function _vencEfetivo(iso){ iso=String(iso||'').slice(0,10); if(!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso; let d=new Date(iso+'T12:00:00'); for(let i=0;i<12;i++){ const wd=d.getDay(); const cur=_isoDeData(d); if(wd!==0 && wd!==6 && !_ehFeriadoNac(cur)) return cur; d.setDate(d.getDate()+1); } return iso; }
+// Dia NÃO útil p/ a ENTRADA de boleto no relatório de aprovação do CP: fim de semana, feriado nacional OU
+// 25/01 (aniversário de São Paulo — banco fechado na capital). Só pra este cálculo; NÃO mexe no _ehFeriadoNac
+// nem no _vencEfetivo usados no resto do sistema (CR etc.).
+function _ehDiaNaoUtilCPrel(iso){ iso=String(iso||'').slice(0,10); if(!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return false; const d=new Date(iso+'T12:00:00'); const wd=d.getDay(); return wd===0 || wd===6 || _ehFeriadoNac(iso) || iso.slice(5,10)==='01-25'; }
+// Data em que o boleto CAI no banco: vencimento EFETIVO (sáb/dom/feriado → próximo dia útil, pois a cliente
+// pode pagar no dia útil seguinte sem juros) MAIS 1 dia útil (boleto pago cai D+1).
+// Ex.: vence qui→sex; sex→seg; sáb/dom→ter; feriado→1 dia útil depois do efetivo. 25/01 (SP) é dia não útil.
+function _dataEntradaBoletoCP(v){ let iso=(typeof v==='string'&&/^\d{4}-\d{2}-\d{2}/.test(v))?v.slice(0,10):((typeof _toDateInput==='function')?_toDateInput(v):String(v||'').slice(0,10)); if(!/^\d{4}-\d{2}-\d{2}$/.test(iso||'')) return iso; let d=new Date(iso+'T12:00:00'); for(let i=0;i<20 && _ehDiaNaoUtilCPrel(_isoDeData(d));i++){ d.setDate(d.getDate()+1); } for(let i=0;i<20;i++){ d.setDate(d.getDate()+1); if(!_ehDiaNaoUtilCPrel(_isoDeData(d))) return _isoDeData(d); } return _isoDeData(d); }
 function boletosACobrar() {
   const hoje = new Date(); hoje.setHours(0, 0, 0, 0);
   const out = [];
