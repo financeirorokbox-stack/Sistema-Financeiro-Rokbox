@@ -587,7 +587,7 @@ async function _sbToken() {
 const EMPRESA_ID = 'rokbox_financeiro';
 
 // Versão visível no topo (ajuda a confirmar se o navegador pegou a última publicação)
-const APP_VERSION = 'v863/10-916';
+const APP_VERSION = 'v864/10-917';
 
 // ── AVISO DE VERSÃO NOVA + trava de salvar em ABA VELHA ───────────────────────────────────────
 // Se o site publicado estiver com versão MAIS NOVA que esta aba, mostra uma faixa "clique p/ atualizar"
@@ -8220,7 +8220,14 @@ function relatorioContasPorBanco() {
     .map(t => ({ banco: (t.banco || '(sem banco)'), memo: t.memo || '', valor: +t.valor || 0 }));
   const totBoletos = +boletosDia.reduce((s, b) => s + b.valor, 0).toFixed(2);
   const totCreditos = +creditosDia.reduce((s, c) => s + c.valor, 0).toFixed(2);
-  const totalEntradas = +(totBoletos + totCreditos).toFixed(2);
+  // O Itaú lança TODOS os boletos pagos do dia numa linha agregada do extrato ("BOLETOS RECEBIDOS"), sem ligar
+  // a cada pedido. Se essa linha já está no extrato de hoje, os "boletos que caem hoje" JÁ estão dentro dela:
+  // aparecem informativos, mas NÃO somam (senão conta em dobro). Sem a linha (extrato não subido), somam como
+  // previsão (como antes).
+  const _RE_BOLREC = /BOLETOS?\s+RECEBID|LIQUIDA[CÇ].{0,6}(COBRAN|BOLETO)|LIQUID\.?\s*COBRAN|COBRAN[CÇ]A\s+SIMPLES/i;
+  const boletosRecebidosNoExtrato = (extratoBancario || []).some(t => (t.valor || 0) > 0 && t.data && _toDateInput(t.data) === repData && _RE_BOLREC.test(String(t.memo || '')));
+  const boletosNoTotal = boletosRecebidosNoExtrato ? 0 : totBoletos;
+  const totalEntradas = +(boletosNoTotal + totCreditos).toFixed(2);
   const saldoProjetado = +(saldoIni + totalEntradas - totalGeral).toFixed(2);
   // (4) Boletos A VENCER (futuros): informativo, NÃO soma hoje. Respeita o filtro de data. Exclui os que já
   // aparecem em "caem hoje" (entrada hoje) e em "vencem hoje", pra não repetir.
@@ -8237,8 +8244,8 @@ function relatorioContasPorBanco() {
     <h2>📥 Entradas previstas em ${repDataBR} <span class="cnt">total ${fmtVal(totalEntradas)}</span></h2>
     <div class="meta">Boleto pago cai no banco no dia útil seguinte ao vencimento (D+1): aqui entram os que venceram no dia útil anterior e caem hoje, mais os créditos já no extrato de hoje.</div>
     ${boletosDia.length ? `<table><thead><tr><th>Boleto a receber (cai hoje)</th><th>Venc. original</th><th>Pedido</th><th>Cliente</th><th class="r">Valor</th></tr></thead><tbody>
-      ${boletosDia.map(b => `<tr><td>Boleto${b.parcela ? ' ' + b.parcela : ''}</td><td>${fmtD(b.venc)}</td><td>${esc(b.pedido)}</td><td>${esc(b.cliente)}</td><td class="r">${fmtVal(b.valor)}</td></tr>`).join('')}
-      <tr class="sub"><td colspan="4">Subtotal boletos que caem hoje</td><td class="r">${fmtVal(totBoletos)}</td></tr></tbody></table>` : ''}
+      ${boletosDia.map(b => `<tr${boletosRecebidosNoExtrato ? ' style="color:#8a6d00"' : ''}><td>Boleto${b.parcela ? ' ' + b.parcela : ''}${boletosRecebidosNoExtrato ? ' · já em BOLETOS RECEBIDOS (extrato)' : ''}</td><td>${fmtD(b.venc)}</td><td>${esc(b.pedido)}</td><td>${esc(b.cliente)}</td><td class="r">${fmtVal(b.valor)}</td></tr>`).join('')}
+      <tr class="sub"><td colspan="4">Subtotal boletos que caem hoje${boletosRecebidosNoExtrato ? ' (já incluídos em BOLETOS RECEBIDOS no extrato — NÃO somado)' : ''}</td><td class="r">${fmtVal(totBoletos)}</td></tr></tbody></table>${boletosRecebidosNoExtrato ? `<div class="meta" style="color:#8a6d00">↑ Estes boletos já estão dentro da linha "BOLETOS RECEBIDOS" do extrato de hoje: ficam só como informativo e NÃO somam no total (pra não contar em dobro).</div>` : ''}` : ''}
     ${creditosDia.length ? `<table><thead><tr><th>Crédito já no extrato (hoje)</th><th>Banco</th><th class="r">Valor</th></tr></thead><tbody>
       ${creditosDia.map(c => `<tr><td>${esc(c.memo || 'Crédito')}</td><td>${esc(c.banco)}</td><td class="r">${fmtVal(c.valor)}</td></tr>`).join('')}
       <tr class="sub"><td colspan="2">Subtotal créditos no extrato</td><td class="r">${fmtVal(totCreditos)}</td></tr></tbody></table>` : ''}` :

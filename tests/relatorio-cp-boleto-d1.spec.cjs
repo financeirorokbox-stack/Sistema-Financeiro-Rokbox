@@ -113,3 +113,64 @@ test('Relatório CP: entradas do dia = boletos que CAEM hoje (D+1) + créditos; 
 
   expect(errors, 'console sem erros: ' + errors.join(' | ')).toEqual([]);
 });
+
+// Linha agregada "BOLETOS RECEBIDOS" do Itaú (todos os boletos pagos do dia numa linha só, sem ligar a cada
+// pedido): se ela já está no extrato de hoje, os "boletos que caem hoje" NÃO somam (senão conta em dobro);
+// sem ela, somam como previsão.
+test('Relatório CP: boletos que caem hoje não somam quando o extrato já tem "BOLETOS RECEBIDOS"; somam quando não tem', async ({ page }) => {
+  const errors = trackErrors(page);
+  page.on('dialog', async d => { try { await d.dismiss(); } catch (e) {} });
+  await installMock(page);
+  await page.goto('/index.html');
+  const r = await page.evaluate(async () => {
+    await carregarTudo();
+    setView('pagar');
+    try { cpCatSel.clear(); } catch (e) {}
+    try { buscaPersist.pagar = ''; } catch (e) {}
+    try { dateFilters['renderPagar'] = { ano: [], mes: [], dia: [], de: '', ate: '' }; dateFilter = dateFilters['renderPagar']; } catch (e) {}
+    const elSt = document.querySelector('#v-pagar #cp-st'); if (elSt) elSt.value = '';
+    _saldoDiaData = '2026-01-30';
+    pedidos.length = 0;
+    contasPagar.length = 0;
+    contasPagar.push({ banco: 'Itau', vencimento: new Date('2026-01-30T12:00:00'), valor: 1000, pago: false, cancelado: false, empresa: 'Rokbox', fornecedor: 'Fornecedor X', descricao: 'conta teste', observacao: '' });
+    saldoDiaCP = { '2026-01-30': { 'Itau': 2000 } };
+    // boleto A cai hoje (vence qui 29), R$ 500, pedido 9001 (NÃO ligado individualmente a crédito)
+    boletosAvulsos.length = 0;
+    boletosAvulsos.push({ pedido: '9001', cliente: 'Cliente A', valorTitulo: 500, vencimento: new Date('2026-01-29T12:00:00') });
+    Object.keys(extratoLinks).forEach(k => delete extratoLinks[k]);
+
+    const gera = (memo) => {
+      extratoBancario.length = 0;
+      extratoBancario.push({ id: 'extAgg', valor: 3000, data: new Date('2026-01-30T12:00:00'), banco: 'Itau', memo });
+      let html = '';
+      const _open = window.open;
+      window.open = () => ({ document: { write: h => { html += h; }, close() {} }, focus() {}, print() {} });
+      try { relatorioContasPorBanco(); } finally { window.open = _open; }
+      const pick = re => { const m = html.match(re); return m ? m[1].trim() : null; };
+      return {
+        totalEntradas: pick(/Entradas previstas do dia:\s*<strong>([^<]+)<\/strong>/),
+        saldoProjetado: pick(/Saldo projetado \(com entradas\):\s*<strong[^>]*>([^<]+)<\/strong>/),
+        subCaemHoje: pick(/Subtotal boletos que caem hoje[^<]*<\/td><td class="r">([^<]+)</),
+        temNota: /já incluídos em BOLETOS RECEBIDOS/i.test(html),
+      };
+    };
+
+    return {
+      f500: fmtVal(500), f3000: fmtVal(3000), f3500: fmtVal(3500), f4000: fmtVal(4000), f4500: fmtVal(4500),
+      comLinha: gera('BOLETOS RECEBIDOS 30/01'),
+      semLinha: gera('PIX RECEBIDO JOAO'),
+    };
+  });
+
+  // COM a linha agregada: boletos que caem hoje aparecem (500) mas NÃO somam → entradas = só créditos (3000)
+  expect(r.comLinha.subCaemHoje, 'com linha: boletos ainda aparecem (500)').toBe(r.f500);
+  expect(r.comLinha.temNota, 'com linha: nota "já incluídos em BOLETOS RECEBIDOS"').toBe(true);
+  expect(r.comLinha.totalEntradas, 'com linha: entradas = só créditos (3000)').toBe(r.f3000);
+  expect(r.comLinha.saldoProjetado, 'com linha: projetado = 2000 + 3000 − 1000 = 4000').toBe(r.f4000);
+  // SEM a linha: boletos somam (500 + 3000 = 3500)
+  expect(r.semLinha.temNota, 'sem linha: sem a nota').toBe(false);
+  expect(r.semLinha.totalEntradas, 'sem linha: entradas = 500 + 3000 = 3500').toBe(r.f3500);
+  expect(r.semLinha.saldoProjetado, 'sem linha: projetado = 2000 + 3500 − 1000 = 4500').toBe(r.f4500);
+
+  expect(errors, 'console sem erros: ' + errors.join(' | ')).toEqual([]);
+});
