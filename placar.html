@@ -44,9 +44,12 @@
   #tam-pop .tp-r b{color:var(--lime)}
   .card{background:linear-gradient(180deg,var(--card),var(--bg2));border:1px solid var(--line);border-radius:20px;padding:clamp(15px,1.6vw,26px);box-shadow:var(--shadow)}
   /* cards de total em cima */
-  .tops{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:clamp(10px,1.2vw,18px);margin-bottom:clamp(10px,1.2vw,18px)}
+  .tops{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:clamp(10px,1.2vw,18px);margin-bottom:clamp(10px,1.2vw,18px)}
   .tlab{display:flex;align-items:center;gap:9px;font-size:clamp(14px,1.3vw,20px);font-weight:800}
-  .col-tot{font-size:clamp(20px,2vw,32px);font-weight:800;line-height:1.05;margin:8px 0 6px;color:var(--lime);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  /* valor do card: inteiro (com centavos), nunca cortado; fonte se ajusta pra caber */
+  .col-tot{font-size:clamp(18px,1.6vw,26px);font-weight:800;line-height:1.05;margin:8px 0 6px;color:var(--lime);white-space:nowrap;font-variant-numeric:tabular-nums}
+  /* Total geral: ocupa 2 colunas, leve destaque (não muda a cor dos outros) */
+  .tops .card-total{grid-column:span 2;border-color:var(--lime);background:linear-gradient(180deg,rgba(57,211,83,.08),var(--bg2))}
   .seg-atacado .col-tot{color:var(--blue)}
   .seg-pl .col-tot{color:var(--gold)}
   .seg-wl .col-tot{color:var(--pink)}
@@ -200,7 +203,7 @@ async function _registrarAcesso(pagina){
   }catch(e){ /* falha de gravação não pode travar o Painel */ }
 }
 // ── Auto-atualização: se sair versão nova no servidor, a página recarrega sozinha (mata o cache do navegador) ──
-const BUILD = '2026-11-18.1';
+const BUILD = '2026-12-30.1';
 try{ const _sb=document.getElementById('selo-build'); if(_sb) _sb.textContent='BUILD '+BUILD; }catch(e){} // selo visível da versão no rodapé
 let _verChk=false;
 function _gateVisivel(){ const g=document.getElementById('gate'); return !!(g && getComputedStyle(g).display!=='none'); }
@@ -442,7 +445,7 @@ function render(){
     totG+=tot; qG+=q; pcsG+=pcs; const M=SEG_META[sg]||{cls:'',ico:'•'};
     topsHtml += `<div class="card ${M.cls}"><div class="tlab"><span class="badge"></span>${M.ico} ${sg}</div><div class="col-tot">${brl(tot)}</div><div class="tsub">${nf(q)} pedidos · ${nf(pcs)} peças · ticket ${brl(q?tot/q:0)}</div></div>`;
   });
-  topsHtml += `<div class="card"><div class="tlab">🟰 Total geral</div><div class="col-tot" style="color:var(--txt)">${brl(totG)}</div><div class="tsub">${nf(qG)} pedidos · ${nf(pcsG)} peças</div></div>`;
+  topsHtml += `<div class="card card-total"><div class="tlab">🟰 Total geral</div><div class="col-tot" style="color:var(--txt)">${brl(totG)}</div><div class="tsub">${nf(qG)} pedidos · ${nf(pcsG)} peças</div></div>`;
   document.getElementById('tops-cards').innerHTML = topsHtml;
   // RANKING VENDEDORES por segmento (dinâmico)
   document.getElementById('segs-cards').innerHTML = segs.map(sg=>{ const M=SEG_META[sg]||{cls:'',ico:'•'}; return `<div class="card ${M.cls}"><div class="col-name"><span class="badge"></span>${M.ico} ${sg} <span class="tag">vendedores</span></div><div class="rank" id="segrank-${sg}"></div></div>`; }).join('');
@@ -987,7 +990,7 @@ function renderUV(){
   let segHtml=''; let totG=k.fat, qG=k.peds, pcsG=_pz.pecas;
   segs.forEach(sg=>{ const o=segMap[sg]; const q=Object.keys(o.peds).length; const M=SEG_META[sg]||{cls:'',ico:'•'}; const on=_vbiF.seg===sg;
     segHtml+=`<div class="card ${M.cls}${on?' seg-on':''}" style="cursor:pointer" onclick="uvSetSeg('${sg}')"><div class="tlab"><span class="badge"></span>${M.ico} ${sg}</div><div class="col-tot">${brl(o.v)}</div><div class="tsub">${nf(q)} pedidos · ${nf(o.pcs)} peças · ticket ${brl(q?o.v/q:0)}</div></div>`; });
-  segHtml+=`<div class="card"><div class="tlab">🟰 Total geral</div><div class="col-tot" style="color:var(--txt)">${brl(totG)}</div><div class="tsub">${nf(qG)} pedidos · ${nf(pcsG)} peças</div></div>`;
+  segHtml+=`<div class="card card-total"><div class="tlab">🟰 Total geral</div><div class="col-tot" style="color:var(--txt)">${brl(totG)}</div><div class="tsub">${nf(qG)} pedidos · ${nf(pcsG)} peças</div></div>`;
   const tops=`<section class="tops">${segHtml}</section>`;
   // ── gráficos ──
   const _lojaAgg={}; facts.forEach(f=>{ const g=_lojaGrupo(f.loja); const o=_lojaAgg[g]||(_lojaAgg[g]={nome:g,val:0,peds:{},troca:0}); o.val+=f.val; o.peds[f.pedido]=1; if(_LOJA_TROCA[f.loja]) o.troca+=f.val; });
