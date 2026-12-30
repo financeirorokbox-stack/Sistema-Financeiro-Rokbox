@@ -587,7 +587,7 @@ async function _sbToken() {
 const EMPRESA_ID = 'rokbox_financeiro';
 
 // Versão visível no topo (ajuda a confirmar se o navegador pegou a última publicação)
-const APP_VERSION = 'v865/10-918';
+const APP_VERSION = 'v866/10-919';
 
 // ── AVISO DE VERSÃO NOVA + trava de salvar em ABA VELHA ───────────────────────────────────────
 // Se o site publicado estiver com versão MAIS NOVA que esta aba, mostra uma faixa "clique p/ atualizar"
@@ -12925,18 +12925,43 @@ function parseOFX(text) {
 // dryRun=true calcula a prévia (novas/já existentes/possíveis duplicatas/"não vieram no arquivo") SEM gravar nada.
 function dedupInserirExtrato(novas, banco, dryRun) {
   const descNorm = m => String(m || '').toUpperCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\s+/g, ' ').trim();
-  const chave = (bco, t) => (bco || '') + '|' + (diaKey(t.data) || '') + '|' + (+t.valor || 0).toFixed(2) + '|' + descNorm(t.memo);
-  const vkey = (bco, t) => (bco || '') + '|' + (diaKey(t.data) || '') + '|' + (+t.valor || 0).toFixed(2); // dia+valor (p/ "possível duplicata")
-  const existe = {}, doBanco = [];
-  extratoBancario.forEach(t => { const k = chave(t.banco, t); existe[k] = (existe[k] || 0) + 1; if ((t.banco || '') === banco) doBanco.push(t); });
+  const tkey = t => (+t.valor < 0 ? 'D' : 'C'); // tipo pelo SINAL do valor (débito/crédito)
+  // Chave do lançamento SEM o memo: banco + dia + valor + tipo. É por aqui que casamos 1-a-1 (o banco muda o memo/id
+  // de um dia pro outro; casando sem o memo, o renomeio não vira duplicata e os repetidos reais não se perdem).
+  const vk = (bco, t) => (bco || '') + '|' + (diaKey(t.data) || '') + '|' + (+t.valor || 0).toFixed(2) + '|' + tkey(t);
+  // Só olhamos/casamos existentes DOS DIAS que o arquivo cobre (não toca no resto do extrato).
+  const diasArq = new Set((novas || []).map(t => diaKey(t.data)));
+  // Pool de EXISTENTES (só do banco, só nesses dias) por banco+dia+valor+tipo. Guardamos refs às linhas reais do
+  // extratoBancario pra poder atualizar o memo mantendo id/_uid (conciliação e vínculos estão presos ao id).
+  const pool = {};
+  extratoBancario.forEach(t => {
+    if ((t.banco || '') !== banco) return;
+    if (!diasArq.has(diaKey(t.data))) return;
+    (pool[vk(banco, t)] = pool[vk(banco, t)] || []).push(t);
+  });
   const idsUsados = new Set(extratoBancario.map(t => String(t.id)));
-  const existeW = Object.assign({}, existe);
-  let add = 0, jaTinha = 0; const dups = []; const diasArq = new Set(); const chaveArq = {};
+  let add = 0, jaTinha = 0, memoAtualizado = 0;
+  const pend = [];
+  // PASSO 1 — re-upload EXATO (mesmo banco+dia+valor+tipo E mesmo memo): casa e ignora (não cria, não mexe em nada).
   (novas || []).forEach(t => {
-    const k = chave(banco, t); diasArq.add(diaKey(t.data)); chaveArq[k] = (chaveArq[k] || 0) + 1;
-    if (existeW[k] > 0) { existeW[k]--; jaTinha++; return; } // já existe um igual nesse dia → re-upload, ignora
-    const vk = vkey(banco, t); // mesmo dia+valor do banco com descrição diferente = possível duplicata (entra; ela confere depois)
-    if (doBanco.some(e => vkey(banco, e) === vk)) dups.push({ data: t.data, valor: t.valor, memo: t.memo });
+    const arr = pool[vk(banco, t)];
+    if (arr && arr.length) {
+      const i = arr.findIndex(e => descNorm(e.memo) === descNorm(t.memo));
+      if (i >= 0) { arr.splice(i, 1); jaTinha++; return; }
+    }
+    pend.push(t);
+  });
+  // PASSO 2 — o que sobrou: se ainda há um existente LIVRE do mesmo banco+dia+valor+tipo, é o MESMO lançamento que o
+  // banco renomeou → casa 1-a-1, NÃO cria, só atualiza o memo pro mais novo (mantém id/_uid, conciliação e vínculos).
+  // PASSO 3 — se não há existente livre, é ocorrência A MAIS (ex.: 2 TEDs reais de mesmo valor) → cria lançamento novo.
+  pend.forEach(t => {
+    const arr = pool[vk(banco, t)];
+    if (arr && arr.length) {
+      const alvo = arr.shift(); jaTinha++;
+      const memoNovo = String(t.memo || '');
+      if (memoNovo && descNorm(alvo.memo) !== descNorm(memoNovo)) { memoAtualizado++; if (!dryRun) alvo.memo = memoNovo; }
+      return;
+    }
     if (!dryRun) {
       let id = String(t.id), n = 1;
       while (idsUsados.has(id)) { id = String(t.id) + '_' + (n++); } // id interno único; o _uid é a identidade imutável
@@ -12945,10 +12970,9 @@ function dedupInserirExtrato(novas, banco, dryRun) {
     }
     add++;
   });
-  // "não vieram no arquivo": lançamentos JÁ existentes desse banco, nos dias que o arquivo cobre, sem correspondente
-  // no arquivo. SÓ AVISO — nunca são apagados.
-  const naoVieram = doBanco.filter(e => diasArq.has(diaKey(e.data)) && !(chaveArq[chave(e.banco, e)] > 0)).length;
-  return { add, jaTinha, dups: dups.length, naoVieram };
+  // "não vieram no arquivo": existentes desse banco, nos dias do arquivo, sem correspondente no arquivo. SÓ AVISO.
+  const naoVieram = Object.values(pool).reduce((s, a) => s + a.length, 0);
+  return { add, jaTinha, dups: 0, naoVieram, memoAtualizado };
 }
 // Lê o SALDO REAL do banco no OFX (tag <LEDGERBAL>): o saldo que o próprio banco reporta no fim do extrato.
 // Retorna { valor, data } ou null. A data (DTASOF) às vezes vem zerada (ex.: Bradesco 00000000) -> data:null.
@@ -13689,9 +13713,9 @@ function renderExtrato() {
       }
       const _msg = `Prévia da importação — ${banco}:\n\n` +
         `• ${_prev.add} linha(s) NOVA(s) para adicionar\n` +
-        `• ${_prev.jaTinha} já existente(s) (ignoradas — re-upload do mesmo)\n` +
+        `• ${_prev.jaTinha} já existente(s) (casadas 1-a-1, não duplicam)\n` +
         (_futuras.length ? `• ${_futuras.length} lançamento(s) com data FUTURA — ignorados (não entram)\n` : '') +
-        (_prev.dups ? `• ⚠ ${_prev.dups} possível(is) DUPLICATA(s) (mesmo dia e valor, descrição diferente — vão entrar; confira depois e exclua se for o caso)\n` : '') +
+        (_prev.memoAtualizado ? `• ${_prev.memoAtualizado} renomeio(s) do banco (mesmo dia/valor/tipo, descrição diferente): atualizo o texto, SEM duplicar\n` : '') +
         (_prev.naoVieram ? `• ${_prev.naoVieram} lançamento(s) desse banco nesses dias que NÃO vieram no arquivo — NÃO serão apagados (só aviso)\n` : '') +
         (_saldoArq != null ? `• Saldo final do arquivo: ${fmtVal(_saldoArq)} (confiro com o do sistema depois de gravar)\n` : '') +
         `\nNenhuma linha existente é apagada ou substituída. Adicionar as ${_prev.add} nova(s)?`;
