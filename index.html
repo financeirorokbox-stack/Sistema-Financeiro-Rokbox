@@ -587,7 +587,7 @@ async function _sbToken() {
 const EMPRESA_ID = 'rokbox_financeiro';
 
 // Versão visível no topo (ajuda a confirmar se o navegador pegou a última publicação)
-const APP_VERSION = 'v864/10-917';
+const APP_VERSION = 'v865/10-918';
 
 // ── AVISO DE VERSÃO NOVA + trava de salvar em ABA VELHA ───────────────────────────────────────
 // Se o site publicado estiver com versão MAIS NOVA que esta aba, mostra uma faixa "clique p/ atualizar"
@@ -2285,6 +2285,7 @@ let comprasSel = new Set(); // seleção (transitória) p/ aprovar vários pedid
 let _colSel = ''; // coleção selecionada no dashboard "Custo por Coleção" (abre o detalhe dela)
 let comprasDriveLidos = {}; // arquivos de pedido de fornecedor (PDF) já lidos da pasta "Pedidos de Compras" do Drive: {nomeArquivo: dataISO}
 let driveSyncLidos = {};    // arquivos já puxados no ☁ Sincronizar do Drive: {'mesId|tipo|nome': true} — pra trazer só os NOVOS (do dia)
+let _driveMeses = [];       // lista de pastas de mês do Drive (p/ o select do "Sincronizar do Drive" achar o mês escolhido no Continuar)
 let divergenciasVendas = { sumidos: [], geradoEm: null, arquivo: '' }; // pedidos que estão no sistema mas NÃO vieram na última exportação de vendas (possível cancelamento/mudança de status) — só AVISA, nunca apaga sozinho
 let obsPedido = {}; // anotações livres por pedido (ex.: por que está nesse status) — { pedidoId: texto }. Só informativo, não mexe em cálculo.
 let _contasPagarUndo = null; // snapshot ANTES do último upload de Contas a Pagar (para desfazer)
@@ -12198,6 +12199,11 @@ async function abrirSincronizarDrive() {
   // Só as pastas de mês (começam com número; ignora Compras, BKP…).
   const mm = meses.filter(m => /^\s*\d/.test(m.nome));
   if (!mm.length) { alert('Nenhuma pasta de mês encontrada no Drive.'); return; }
+  _driveMeses = mm;
+  // Já vem selecionado o mês atual (pela numeração da pasta, ex.: "12 Dezembro26"); se não achar, o mais recente (1º).
+  const _curMes = new Date().getMonth() + 1;
+  let _selIdx = mm.findIndex(m => parseInt(m.nome, 10) === _curMes);
+  if (_selIdx < 0) _selIdx = 0;
   const old = document.getElementById('drive-modal'); if (old) old.remove();
   const ov = document.createElement('div');
   ov.id = 'drive-modal';
@@ -12205,13 +12211,25 @@ async function abrirSincronizarDrive() {
   ov.innerHTML = `<div style="background:var(--surface,#fff);color:var(--text,#222);border-radius:14px;padding:22px;max-width:360px;width:90%;box-shadow:0 10px 40px rgba(0,0,0,.3)">
       <div style="font-size:16px;font-weight:800;margin-bottom:4px">☁ Sincronizar do Drive</div>
       <div style="font-size:12px;color:var(--muted,#777);margin-bottom:14px">Escolha o mês; depois você escolhe <strong>o que puxar</strong> (só o que subiu de novo, ou tudo). Só adiciona, nunca apaga.</div>
-      <div style="display:flex;flex-direction:column;gap:8px">
-        ${mm.map(m => `<button class="btn primary" style="width:100%" onclick="escolherGruposDrive('${m.id}', ${JSON.stringify(m.nome).replace(/"/g, '&quot;')})">${m.nome}</button>`).join('')}
+      <label for="drive-mes-sel" style="font-size:12px;color:var(--muted,#777);display:block;margin-bottom:6px">Mês (pasta do Drive)</label>
+      <select id="drive-mes-sel" style="width:100%;padding:10px;border-radius:8px;border:1px solid var(--line,#ccc);background:var(--bg,#fff);color:var(--text,#222);font-size:14px;font-weight:600;box-sizing:border-box">
+        ${mm.map((m, i) => `<option value="${i}"${i === _selIdx ? ' selected' : ''}>${String(m.nome).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</option>`).join('')}
+      </select>
+      <div style="display:flex;gap:8px;margin-top:16px">
+        <button class="btn ghost" style="flex:1" onclick="document.getElementById('drive-modal').remove()">Cancelar</button>
+        <button class="btn primary" style="flex:2" onclick="_driveContinuarMes()">Continuar</button>
       </div>
-      <button class="btn ghost sm" style="margin-top:14px;width:100%" onclick="document.getElementById('drive-modal').remove()">Cancelar</button>
     </div>`;
   document.body.appendChild(ov);
   ov.addEventListener('click', e => { if (e.target === ov) ov.remove(); });
+}
+// Passo 1→2: lê o mês escolhido no select e segue para a escolha do que puxar (mesmo fluxo de antes).
+function _driveContinuarMes() {
+  const sel = document.getElementById('drive-mes-sel');
+  if (!sel) return;
+  const m = (_driveMeses || [])[+sel.value];
+  if (!m) { alert('Escolha um mês.'); return; }
+  escolherGruposDrive(m.id, m.nome);
 }
 // Passo 2: escolher O QUE puxar do mês (evita baixar tudo quando ela só subiu um tipo)
 function escolherGruposDrive(mesId, mesNome) {
